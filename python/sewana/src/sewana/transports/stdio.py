@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import logging
+import os
 import sys
 import threading
 from typing import IO
@@ -119,12 +121,33 @@ async def serve_stdio_async(
                 await current
 
 
-def run_stdio(adapter: AgentAdapter) -> None:
-    """Serve over the process's real stdin/stdout; stray prints are redirected to stderr."""
-    protocol_out = sys.stdout
-    sys.stdout = sys.stderr
-    logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+_protocol_stream: IO[str] | None = None
+
+
+def claim_stdout() -> IO[str]:
+    """Reserve the real stdout for the protocol and send everything else to stderr.
+
+    Works at the file-descriptor level, so prints from C extensions, subprocesses and
+    libraries that captured ``sys.stdout`` early (rich consoles, CrewAI's panels) cannot
+    corrupt the stream. Idempotent; returns the protocol stream.
+    """
+    global _protocol_stream
+    if _protocol_stream is not None:
+        return _protocol_stream
+    sys.stdout.flush()
     try:
-        asyncio.run(serve_stdio_async(adapter, stdin=sys.stdin, stdout=protocol_out))
-    finally:
-        sys.stdout = protocol_out
+        protocol_fd = os.dup(sys.stdout.fileno())
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        _protocol_stream = os.fdopen(protocol_fd, "w", encoding="utf-8", buffering=1)
+    except (OSError, ValueError, io.UnsupportedOperation):
+        # No real file descriptors (embedded interpreters, some test runners).
+        _protocol_stream = sys.stdout
+    sys.stdout = sys.stderr
+    return _protocol_stream
+
+
+def run_stdio(adapter: AgentAdapter) -> None:
+    """Serve over the process's stdin/stdout until stdin closes."""
+    protocol_out = claim_stdout()
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO)
+    asyncio.run(serve_stdio_async(adapter, stdin=sys.stdin, stdout=protocol_out))

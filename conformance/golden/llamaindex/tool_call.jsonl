@@ -1,0 +1,16 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"snapshot": {}, "type": "STATE_SNAPSHOT"}
+{"delta": "{\"city\": \"Bangkok\"}", "toolCallId": "call-1", "toolCallName": "get_weather", "type": "TOOL_CALL_CHUNK"}
+{"messages": [{"content": "What's the weather in Bangkok?", "id": "msg-1", "role": "user"}, {"id": "msg-2", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"city\": \"Bangkok\"}", "name": "get_weather"}, "id": "call-1", "type": "function"}]}], "type": "MESSAGES_SNAPSHOT"}
+{"snapshot": {}, "type": "STATE_SNAPSHOT"}
+{"messages": [{"content": "What's the weather in Bangkok?", "id": "msg-1", "role": "user"}, {"id": "msg-3", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"city\": \"Bangkok\"}", "name": "get_weather"}, "id": "call-1", "type": "function"}]}, {"content": "Sunny, 32°C, light breeze in Bangkok", "id": "msg-4", "role": "tool", "toolCallId": "call-1"}], "type": "MESSAGES_SNAPSHOT"}
+{"delta": "It's ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "sunny ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "and ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "32°C ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "in ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "Bangkok ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "right ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "now.", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"messages": [{"content": "What's the weather in Bangkok?", "id": "msg-1", "role": "user"}, {"id": "msg-6", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"city\": \"Bangkok\"}", "name": "get_weather"}, "id": "call-1", "type": "function"}]}, {"content": "Sunny, 32°C, light breeze in Bangkok", "id": "msg-7", "role": "tool", "toolCallId": "call-1"}, {"content": "It's sunny and 32°C in Bangkok right now.", "id": "msg-8", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

@@ -4,22 +4,24 @@ What each framework's AG-UI adapter actually emitted in the conformance scenario
 
 "Seen" means the golden streams contain it; "not seen" means no scenario produced it, which is not proof the framework cannot. Sewana hides panels an agent never feeds, so these gaps degrade gracefully.
 
-| Capability | Deep Agents | LangGraph / LangChain | PydanticAI |
-| --- | --- | --- | --- |
-| Text streaming | Seen | Seen | Seen |
-| Tool call events | Seen | Seen | Seen |
-| Tool results | Seen | Seen | Seen |
-| State snapshot | Seen | Seen | Seen |
-| State delta (JSON Patch) | Not seen | Not seen | Not seen |
-| Messages snapshot | Seen | Seen | Not seen |
-| Steps | Seen | Seen | Not seen |
-| Human-in-the-loop interrupts | Not seen | Seen | Seen |
-| Frontend tools | Not seen | Not seen | Not seen |
-| Subagent events | Seen | Not seen | Not seen |
-| Reasoning | Not seen | Not seen | Not seen |
+| Capability | CrewAI | Deep Agents | LangGraph / LangChain | LlamaIndex | PydanticAI |
+| --- | --- | --- | --- | --- | --- |
+| Text streaming | Seen | Seen | Seen | Seen | Seen |
+| Tool call events | Seen | Seen | Seen | Seen | Seen |
+| Tool results | Seen | Seen | Seen | Not seen | Seen |
+| State snapshot | Seen | Seen | Seen | Seen | Seen |
+| State delta (JSON Patch) | Not seen | Not seen | Not seen | Not seen | Not seen |
+| Messages snapshot | Seen | Seen | Seen | Seen | Not seen |
+| Steps | Seen | Seen | Seen | Not seen | Not seen |
+| Human-in-the-loop interrupts | Not seen | Not seen | Seen | Not seen | Seen |
+| Frontend tools | Not seen | Not seen | Not seen | Not seen | Not seen |
+| Subagent events | Not seen | Seen | Not seen | Not seen | Not seen |
+| Reasoning | Not seen | Not seen | Not seen | Not seen | Not seen |
 
 ## Scenarios recorded
 
+- **CrewAI**: chat, state, tool_call
 - **Deep Agents**: subagents
 - **LangGraph / LangChain**: chat, interrupt, state, tool_call
+- **LlamaIndex**: chat, state, tool_call
 - **PydanticAI**: chat, interrupt, state, tool_call

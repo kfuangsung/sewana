@@ -1,0 +1,12 @@
+[project]
+name = "sewana-example-crewai-flow"
+version = "0.1.0"
+# CrewAI does not support Python 3.14 yet.
+requires-python = ">=3.11,<3.14"
+dependencies = ["sewana[crewai]"]
+
+[tool.uv.sources]
+sewana = { path = "../../python/sewana", editable = true }
+
+[tool.uv]
+package = false

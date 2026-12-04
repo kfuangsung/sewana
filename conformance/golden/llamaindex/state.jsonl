@@ -1,0 +1,16 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"snapshot": {"items": ["eggs"]}, "type": "STATE_SNAPSHOT"}
+{"delta": "{\"item\": \"milk\"}", "toolCallId": "call-1", "toolCallName": "add_item", "type": "TOOL_CALL_CHUNK"}
+{"messages": [{"content": "Add milk to my shopping list.", "id": "msg-1", "role": "user"}, {"id": "msg-2", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"item\": \"milk\"}", "name": "add_item"}, "id": "call-1", "type": "function"}]}], "type": "MESSAGES_SNAPSHOT"}
+{"snapshot": {"items": ["eggs", "milk"]}, "type": "STATE_SNAPSHOT"}
+{"messages": [{"content": "Add milk to my shopping list.", "id": "msg-1", "role": "user"}, {"id": "msg-3", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"item\": \"milk\"}", "name": "add_item"}, "id": "call-1", "type": "function"}]}, {"content": "Added milk.", "id": "msg-4", "role": "tool", "toolCallId": "call-1"}], "type": "MESSAGES_SNAPSHOT"}
+{"delta": "Done: ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "your ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "list ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "now ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "has ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "eggs ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "and ", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "milk.", "messageId": "msg-5", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"messages": [{"content": "Add milk to my shopping list.", "id": "msg-1", "role": "user"}, {"id": "msg-6", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"item\": \"milk\"}", "name": "add_item"}, "id": "call-1", "type": "function"}]}, {"content": "Added milk.", "id": "msg-7", "role": "tool", "toolCallId": "call-1"}, {"content": "Done: your list now has eggs and milk.", "id": "msg-8", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

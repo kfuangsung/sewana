@@ -53,3 +53,38 @@ def test_uncompiled_state_graph_is_rejected():
 def test_missing_extra_message():
     err = MissingExtraError("crewai", "crewai", ImportError("no module"))
     assert 'pip install "sewana[crewai]"' in str(err)
+
+
+def test_detects_crewai_flow():
+    pytest.importorskip("ag_ui_crewai")
+    from ag_ui_crewai import CopilotKitState
+    from crewai.flow.flow import Flow, start
+
+    class Hello(Flow[CopilotKitState]):
+        @start()
+        def go(self) -> None:
+            pass
+
+    flow = Hello()
+    assert detect_framework(flow) == "crewai"
+    adapter = adapt(flow, name="trip")
+    assert (adapter.framework, adapter.name) == ("crewai", "trip")
+
+
+def test_detects_llamaindex_workflow():
+    pytest.importorskip("llama_index.protocols.ag_ui")
+    from llama_index.protocols.ag_ui.agent import AGUIChatWorkflow
+
+    from sewana.testing.fake_models import fake_llamaindex_llm
+
+    workflow = AGUIChatWorkflow(llm=fake_llamaindex_llm([{"text": "hi"}]))
+    assert detect_framework(workflow) == "llamaindex"
+    assert adapt(workflow).framework == "llamaindex"
+
+
+def test_llamaindex_rejects_non_workflow():
+    pytest.importorskip("llama_index.protocols.ag_ui")
+    from sewana.adapters.llamaindex import create_adapter
+
+    with pytest.raises(TypeError, match="AGUIChatWorkflow"):
+        create_adapter(object())

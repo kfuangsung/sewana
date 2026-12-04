@@ -13,8 +13,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
+
+# Recording must not phone home: CrewAI sends OpenTelemetry telemetry by default.
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS = ROOT / "conformance" / "scenarios"

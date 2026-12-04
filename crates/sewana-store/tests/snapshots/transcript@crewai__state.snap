@@ -1,0 +1,21 @@
+---
+source: crates/sewana-store/tests/golden_replay.rs
+expression: thread.transcript()
+---
+run run-1: succeeded
+  steps: chat
+
+[user msg-4] Add milk to my shopping list.
+[assistant msg-5]
+  tool call-1 add_item({"item":"milk"}): completed
+[tool msg-6 -> call-1] Added milk.
+[assistant msg-7] Done: your list now has eggs and milk.
+
+state: {
+  "context": [],
+  "id": "thread-1",
+  "items": [
+    "eggs",
+    "milk"
+  ]
+}

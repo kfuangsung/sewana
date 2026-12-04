@@ -149,3 +149,40 @@ async def test_stdio_cancel():
     out = [json.loads(line) for line in stdout.getvalue().splitlines()]
     types = [(e["type"], e.get("code")) for e in out[1:]]
     assert types == [("RUN_STARTED", None), ("RUN_ERROR", "busy"), ("RUN_ERROR", "cancelled")]
+
+
+def test_stdio_cli_keeps_stdout_clean(tmp_path, scenario):
+    """Prints from the agent module and its subprocesses go to stderr, never stdout."""
+    import subprocess
+    import sys
+
+    chat = tmp_path / "chat.json"
+    chat.write_text(json.dumps(scenario("chat")))
+
+    agent_file = tmp_path / "noisy_agent.py"
+    agent_file.write_text(
+        "import json, os\n"
+        "print('import-time print')\n"
+        "os.system('echo subprocess noise')\n"
+        "from sewana.testing.agents import build\n"
+        f"agent = build('pydantic_ai', json.load(open({str(chat)!r})))\n"
+        "print('after build')\n"
+    )
+    line = (
+        '{"threadId":"t","runId":"r","state":{},"messages":'
+        '[{"id":"u","role":"user","content":"hi"}],"tools":[],"context":[],"forwardedProps":{}}\n'
+    )
+    proc = subprocess.run(
+        [sys.executable, "-m", "sewana", "serve", f"{agent_file}:agent", "-t", "stdio"],
+        input=line,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    lines = proc.stdout.splitlines()
+    events = [json.loads(raw) for raw in lines]  # every stdout line must be JSON
+    assert events[0]["name"] == "sewana.ready"
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert "subprocess noise" in proc.stderr
+    assert "import-time print" in proc.stderr

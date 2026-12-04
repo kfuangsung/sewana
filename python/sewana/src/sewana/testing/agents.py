@@ -100,7 +100,7 @@ def deepagents_agent(scenario: dict[str, Any]) -> AgentAdapter:
 
 def pydantic_ai_agent(scenario: dict[str, Any]) -> AgentAdapter:
     from ag_ui.core import StateSnapshotEvent
-    from pydantic import BaseModel
+    from pydantic import BaseModel, Field
     from pydantic_ai import Agent, DeferredToolRequests, RunContext, ToolReturn
     from pydantic_ai.ui import StateDeps
 
@@ -111,7 +111,7 @@ def pydantic_ai_agent(scenario: dict[str, Any]) -> AgentAdapter:
     name = scenario["name"]
 
     class ShoppingState(BaseModel):
-        items: list[str] = []
+        items: list[str] = Field(default_factory=list)
 
     if name in ("chat", "tool_call"):
         agent: Agent[Any, Any] = Agent(model, name=f"pydantic_ai-{name}")
@@ -152,10 +152,107 @@ def pydantic_ai_agent(scenario: dict[str, Any]) -> AgentAdapter:
     raise KeyError(f"no PydanticAI agent for scenario {name!r}")
 
 
+# --------------------------------------------------------------------------- CrewAI
+
+
+def crewai_agent(scenario: dict[str, Any]) -> AgentAdapter:
+    """A CopilotKit-style CrewAI Flow: the model call goes through ``copilotkit_stream``."""
+    import json
+    import os
+
+    os.environ.setdefault("OPENAI_API_KEY", "sk-sewana-fake")  # litellm checks; never used
+    from ag_ui_crewai import CopilotKitState, copilotkit_emit_tool_result, copilotkit_stream
+    from crewai.flow.flow import Flow, start
+    from litellm import acompletion
+    from pydantic import Field
+
+    from sewana.adapters.crewai import CrewAIAdapter
+    from sewana.testing.fake_models import litellm_mock_response
+
+    script = Script(scenario["script"])
+    name = scenario["name"]
+    if name not in ("chat", "tool_call", "state"):
+        raise KeyError(f"no CrewAI agent for scenario {name!r}")
+
+    class ShoppingState(CopilotKitState):
+        items: list[str] = Field(default_factory=list)
+
+    def run_tool(tool: str, args: dict[str, Any], state: Any) -> str:
+        if tool == "get_weather":
+            return weather_for(args["city"])
+        if tool == "add_item":
+            state.items.append(args["item"])
+            return f"Added {args['item']}."
+        return f"unknown tool {tool}"
+
+    class ScenarioFlow(Flow[ShoppingState]):
+        @start()
+        async def chat(self) -> None:
+            for _ in range(8):  # bounded agent loop
+                turn = script.next_turn()
+                response = await copilotkit_stream(
+                    await acompletion(
+                        model="openai/sewana-scripted",
+                        messages=[{"role": "user", "content": "scripted"}],
+                        stream=True,
+                        mock_response=litellm_mock_response(turn, script),
+                    )
+                )
+                message = response.choices[0].message
+                self.state.messages.append(message)
+                if not message.tool_calls:
+                    return
+                for call in message.tool_calls:
+                    result = run_tool(
+                        call.function.name, json.loads(call.function.arguments), self.state
+                    )
+                    self.state.messages.append(
+                        {"role": "tool", "content": result, "tool_call_id": call.id}
+                    )
+                    await copilotkit_emit_tool_result(call.id, result)
+
+    flow = ScenarioFlow()
+    flow.name = f"crewai-{name}"
+    return CrewAIAdapter(flow, name=f"crewai-{name}")
+
+
+# --------------------------------------------------------------------------- LlamaIndex
+
+
+def llamaindex_agent(scenario: dict[str, Any]) -> AgentAdapter:
+    from llama_index.core.workflow import Context
+    from llama_index.protocols.ag_ui.agent import AGUIChatWorkflow
+
+    from sewana.adapters.llamaindex import LlamaIndexAdapter
+    from sewana.testing.fake_models import fake_llamaindex_llm
+
+    name = scenario["name"]
+    llm = fake_llamaindex_llm(Script(scenario["script"]))
+
+    def get_weather(city: str) -> str:
+        """Get the current weather for a city."""
+        return weather_for(city)
+
+    async def add_item(ctx: Context, item: str) -> str:
+        """Add an item to the user's shopping list."""
+        state = await ctx.store.get("state", default={})
+        state["items"] = [*state.get("items", []), item]
+        await ctx.store.set("state", state)
+        return f"Added {item}."
+
+    tools = {"chat": [], "tool_call": [get_weather], "state": [add_item]}
+    if name not in tools:
+        raise KeyError(f"no LlamaIndex agent for scenario {name!r}")
+    workflow = AGUIChatWorkflow(llm=llm, backend_tools=tools[name], timeout=60)
+    return LlamaIndexAdapter(workflow, name=f"llamaindex-{name}")
+
+
 BUILDERS: dict[str, Callable[[dict[str, Any]], AgentAdapter]] = {
     "langgraph": langgraph_agent,
     "deepagents": deepagents_agent,
     "pydantic_ai": pydantic_ai_agent,
+    "crewai": crewai_agent,
+    "llamaindex": llamaindex_agent,
 }
 
 

@@ -22,8 +22,15 @@ dependencies = [
 langgraph = ["ag-ui-langgraph>=0.1,<0.2", "langgraph>=1.0", "langchain>=1.0"]
 deepagents = ["sewana[langgraph]", "deepagents>=0.7"]
 pydantic-ai = ["pydantic-ai-slim[ag-ui]>=2"]
-crewai = ["crewai>=1.0"]
-llamaindex = ["llama-index-protocols-ag-ui>=0.7", "llama-index-core"]
+# CrewAI and the LlamaIndex AG-UI router do not support Python 3.14 yet.
+crewai = [
+    "ag-ui-crewai>=1.1,<2; python_version < '3.14'",
+    "crewai>=1.15.7; python_version < '3.14'",
+]
+llamaindex = [
+    "llama-index-protocols-ag-ui>=0.7,<0.8; python_version < '3.14'",
+    "llama-index-core>=0.14.1; python_version < '3.14'",
+]
 all = ["sewana[langgraph,deepagents,pydantic-ai,crewai,llamaindex]"]
 
 [project.scripts]

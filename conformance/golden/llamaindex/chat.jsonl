@@ -1,0 +1,16 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"snapshot": {}, "type": "STATE_SNAPSHOT"}
+{"delta": "Hello! ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "I'm ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "a ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "scripted ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "test ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "agent. ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "How ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "can ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "I ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "help ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "you ", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"delta": "today?", "messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_CHUNK"}
+{"messages": [{"content": "Hello there!", "id": "msg-2", "role": "user"}, {"content": "Hello! I'm a scripted test agent. How can I help you today?", "id": "msg-3", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

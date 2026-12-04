@@ -67,14 +67,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "serve" and args.transport == "stdio":
-        # stdout is the protocol channel: keep import-time prints off it.
-        real_stdout, sys.stdout = sys.stdout, sys.stderr
-        try:
-            agent = load_object(args.agent)
-        finally:
-            sys.stdout = real_stdout
-    else:
-        agent = load_object(args.agent)
+        # stdout is the protocol channel: claim it before the agent module prints anything.
+        from sewana.transports.stdio import claim_stdout
+
+        claim_stdout()
+    agent = load_object(args.agent)
 
     if args.command == "info":
         from sewana.detect import adapt

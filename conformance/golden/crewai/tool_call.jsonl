@@ -1,0 +1,26 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"stepName": "chat", "type": "STEP_STARTED"}
+{"parentMessageId": "msg-1", "toolCallId": "call-1", "toolCallName": "get_weather", "type": "TOOL_CALL_START"}
+{"delta": "{\"city\": \"Bangkok\"}", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"toolCallId": "call-1", "type": "TOOL_CALL_END"}
+{"content": "Sunny, 32°C, light breeze in Bangkok", "messageId": "msg-2", "role": "tool", "toolCallId": "call-1", "type": "TOOL_CALL_RESULT"}
+{"messageId": "msg-3", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "It'", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "s s", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "unn", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "y a", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "nd ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "32°", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "C i", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "n B", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "ang", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "kok", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " ri", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "ght", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " no", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "w.", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-3", "type": "TEXT_MESSAGE_END"}
+{"messages": [{"content": "What's the weather in Bangkok?", "id": "msg-4", "role": "user"}, {"content": "", "id": "msg-5", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"city\": \"Bangkok\"}", "name": "get_weather"}, "id": "call-1", "type": "function"}]}, {"content": "Sunny, 32°C, light breeze in Bangkok", "id": "msg-6", "role": "tool", "toolCallId": "call-1"}, {"content": "It's sunny and 32°C in Bangkok right now.", "id": "msg-7", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"snapshot": {"context": [], "copilotkit": {"actions": []}, "id": "thread-1", "items": [], "messages": [{"content": "What's the weather in Bangkok?", "id": "msg-4", "role": "user"}, {"content": "", "function_call": null, "provider_specific_fields": null, "role": "assistant", "tool_calls": [{"function": {"arguments": "{\"city\": \"Bangkok\"}", "name": "get_weather"}, "id": "call-1", "type": "function"}]}, {"content": "Sunny, 32°C, light breeze in Bangkok", "role": "tool", "tool_call_id": "call-1"}, {"content": "It's sunny and 32°C in Bangkok right now.", "function_call": null, "provider_specific_fields": null, "role": "assistant", "tool_calls": null}]}, "type": "STATE_SNAPSHOT"}
+{"stepName": "chat", "type": "STEP_FINISHED"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

@@ -1,0 +1,28 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"stepName": "chat", "type": "STEP_STARTED"}
+{"messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "Hel", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "lo!", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " I'", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "m a", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " sc", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "rip", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "ted", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " te", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "st ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "age", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "nt.", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " Ho", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "w c", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "an ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "I h", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "elp", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": " yo", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "u t", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "oda", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "y?", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-1", "type": "TEXT_MESSAGE_END"}
+{"messages": [{"content": "Hello there!", "id": "msg-2", "role": "user"}, {"content": "Hello! I'm a scripted test agent. How can I help you today?", "id": "msg-3", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"snapshot": {"context": [], "copilotkit": {"actions": []}, "id": "thread-1", "items": [], "messages": [{"content": "Hello there!", "id": "msg-2", "role": "user"}, {"content": "Hello! I'm a scripted test agent. How can I help you today?", "function_call": null, "provider_specific_fields": null, "role": "assistant", "tool_calls": null}]}, "type": "STATE_SNAPSHOT"}
+{"stepName": "chat", "type": "STEP_FINISHED"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

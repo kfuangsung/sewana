@@ -8,8 +8,9 @@ use serde_json::Value;
 
 use crate::thread::{Role, RunStatus, SubagentStatus, Thread, ToolCallStatus};
 
-/// Keys of framework state that duplicate the conversation (LangGraph keeps `messages`).
-const HIDDEN_STATE_KEYS: &[&str] = &["messages", "tools"];
+/// Keys of framework state that duplicate the conversation or carry plumbing.
+/// (LangGraph keeps `messages`; CrewAI flows keep `messages` and a `copilotkit` block.)
+const HIDDEN_STATE_KEYS: &[&str] = &["messages", "tools", "copilotkit"];
 
 impl Thread {
     pub fn transcript(&self) -> String {

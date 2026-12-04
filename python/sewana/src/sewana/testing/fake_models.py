@@ -173,3 +173,147 @@ def fake_pydantic_model(turns: list[Turn] | Script, *, cycle: bool = True) -> An
                 yield {index: DeltaToolCall(json_args=piece)}
 
     return FunctionModel(respond, stream_function=stream, model_name="sewana-scripted")
+
+
+# --------------------------------------------------------------------------- LlamaIndex
+
+
+def fake_llamaindex_llm(turns: list[Turn] | Script, *, cycle: bool = True) -> Any:
+    """A LlamaIndex ``FunctionCallingLLM`` that replays ``turns`` with streaming."""
+    from llama_index.core.base.llms.types import (
+        ChatMessage,
+        ChatResponse,
+        CompletionResponse,
+        LLMMetadata,
+        MessageRole,
+    )
+    from llama_index.core.llms.function_calling import FunctionCallingLLM
+    from llama_index.core.llms.llm import ToolSelection
+
+    script = turns if isinstance(turns, Script) else Script(list(turns), cycle=cycle)
+
+    def _calls(turn: Turn) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": c.get("id") or script.next_call_id(),
+                "name": c["name"],
+                "args": c.get("args", {}),
+            }
+            for c in turn.get("tool_calls", [])
+        ]
+
+    class ScriptedLlamaIndexLLM(FunctionCallingLLM):
+        @property
+        def metadata(self) -> LLMMetadata:
+            return LLMMetadata(
+                model_name="sewana-scripted", is_chat_model=True, is_function_calling_model=True
+            )
+
+        def _prepare_chat_with_tools(self, tools, user_msg=None, chat_history=None, **kwargs):
+            return {"messages": list(chat_history or []), "tools": tools}
+
+        def get_tool_calls_from_response(self, response, error_on_no_tool_call=True, **kwargs):
+            calls = response.message.additional_kwargs.get("sewana_tool_calls", [])
+            if not calls and error_on_no_tool_call:
+                raise ValueError("expected tool calls")
+            return [
+                ToolSelection(tool_id=c["id"], tool_name=c["name"], tool_kwargs=c["args"])
+                for c in calls
+            ]
+
+        def _final(self, turn: Turn, calls: list[dict[str, Any]]) -> ChatMessage:
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content=turn.get("text", ""),
+                additional_kwargs={"sewana_tool_calls": calls} if calls else {},
+            )
+
+        def chat(self, messages, **kwargs):
+            turn = script.next_turn()
+            return ChatResponse(message=self._final(turn, _calls(turn)))
+
+        async def achat(self, messages, **kwargs):
+            return self.chat(messages, **kwargs)
+
+        def stream_chat(self, messages, **kwargs):
+            turn = script.next_turn()
+            calls = _calls(turn)
+            text = turn.get("text", "")
+
+            def gen():
+                sofar = ""
+                for delta in text_chunks(text) if text else []:
+                    sofar += delta
+                    yield ChatResponse(
+                        message=ChatMessage(role=MessageRole.ASSISTANT, content=sofar), delta=delta
+                    )
+                yield ChatResponse(message=self._final(turn, calls), delta="")
+
+            return gen()
+
+        async def astream_chat(self, messages, **kwargs):
+            sync = self.stream_chat(messages, **kwargs)
+
+            async def agen():
+                for item in sync:
+                    yield item
+
+            return agen()
+
+        def complete(self, prompt, formatted=False, **kwargs):
+            return CompletionResponse(text=script.next_turn().get("text", ""))
+
+        async def acomplete(self, prompt, formatted=False, **kwargs):
+            return self.complete(prompt, formatted, **kwargs)
+
+        def stream_complete(self, prompt, formatted=False, **kwargs):
+            response = self.complete(prompt, formatted, **kwargs)
+
+            def gen():
+                yield CompletionResponse(text=response.text, delta=response.text)
+
+            return gen()
+
+        async def astream_complete(self, prompt, formatted=False, **kwargs):
+            sync = self.stream_complete(prompt, formatted, **kwargs)
+
+            async def agen():
+                for item in sync:
+                    yield item
+
+            return agen()
+
+    return ScriptedLlamaIndexLLM()
+
+
+# --------------------------------------------------------------------------- CrewAI / LiteLLM
+
+
+def litellm_mock_response(turn: Turn, script: Script) -> Any:
+    """A ``mock_response`` for ``litellm.acompletion`` that replays one turn (stream-capable)."""
+    calls = turn.get("tool_calls", [])
+    if not calls:
+        return turn.get("text", "")
+    from litellm import ModelResponse
+
+    return ModelResponse(
+        choices=[
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": turn.get("text") or None,
+                    "tool_calls": [
+                        {
+                            "id": c.get("id") or script.next_call_id(),
+                            "type": "function",
+                            "function": {
+                                "name": c["name"],
+                                "arguments": json.dumps(c.get("args", {})),
+                            },
+                        }
+                        for c in calls
+                    ],
+                }
+            }
+        ]
+    )
