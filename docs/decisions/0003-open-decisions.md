@@ -6,7 +6,7 @@ suggested default unless noted.
 | Decision | Resolution |
 | --- | --- |
 | License | **MIT OR Apache-2.0** (dual, the Rust convention). This replaces the doc's Apache-2.0 default at the owner's request. `LICENSE-MIT` and `LICENSE-APACHE` at the root. |
-| GPUI distribution | `gpui-kit` 0.12.0, see [0002](0002-gpui-distribution.md). |
+| GPUI distribution | `gpui-kit` 0.12.0, see ADR 0002. |
 | Component base | `gpui-component` (via `gpui-kit`). |
 | Transports in v0.1 | HTTP/SSE and stdio. Both are implemented early, because stdio was cheap once the protocol was settled. |
 | Library or app first | Library first. `sewana-ui` never depends on `sewana-transport`; `sewana-app` is the reference consumer. |

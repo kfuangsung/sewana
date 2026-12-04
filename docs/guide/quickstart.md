@@ -1,0 +1,40 @@
+# Quick start
+
+## 1. Serve an agent
+
+```sh
+pip install "sewana[langgraph]"        # or [deepagents], [pydantic-ai], [crewai], [llamaindex]
+sewana serve my_agent.py:graph         # http://127.0.0.1:8000/
+```
+
+or from Python:
+
+```python
+from sewana import serve
+
+serve(graph)                           # any supported agent object
+```
+
+`sewana info my_agent.py:graph` shows what was detected. Add `--token` (or set
+`SEWANA_TOKEN`) to require a bearer token.
+
+## 2. Open the app
+
+Build it from source (a release installer is planned):
+
+```sh
+git clone https://github.com/kfuangsung/sewana && cd sewana
+cargo run --release -p sewana-app -- open --connect http://127.0.0.1:8000/
+```
+
+On Linux the build needs a few `-dev` packages; see [Development](development.md).
+
+Or skip step 1: in the app, **+ (Add an agent) → Launch locally**, enter
+`my_agent.py:graph` and, if the agent has its own uv project, that folder. Sewana starts
+`sewana serve … -t stdio` when you send the first message and stops it when you quit.
+
+## 3. Look at the raw stream
+
+```sh
+sewana tail http://127.0.0.1:8000/ -m "Hello" --transcript
+```

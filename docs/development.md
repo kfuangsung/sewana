@@ -75,3 +75,28 @@ Review a golden diff like a code diff: it is a behaviour change in a framework o
 cargo run -p sewana-app --no-default-features -- tail http://127.0.0.1:8000/ -m "hi" --transcript
 cargo run -p sewana-app --no-default-features -- tail --stdio "uv run sewana serve agent.py:graph -t stdio"
 ```
+
+## Docs site
+
+The guide in `docs/guide` is an [mdBook](https://rust-lang.github.io/mdBook/); it includes
+`docs/capabilities.md`, this file, the manual checklist, the decisions and
+`crates/sewana-ui/examples/embed.rs` directly, so those stay the single source.
+
+```sh
+cargo install mdbook --locked
+mdbook serve docs          # http://localhost:3000, rebuilt on save
+```
+
+## Releasing
+
+1. Bump the version in `Cargo.toml` (workspace and the `sewana-*` dependency entries),
+   `python/sewana/pyproject.toml` and `python/sewana/src/sewana/__init__.py`, and move the
+   `CHANGELOG.md` notes under the new version heading.
+2. `cargo package --workspace` and `uv build` (in `python/sewana`) must pass locally.
+3. Run the manual checklist (`docs/testing/manual-checklist.md`) on each OS.
+4. Tag `vX.Y.Z` and push the tag. `release.yml` checks the versions, builds the Python
+   dist and the desktop builds (Linux tarball + AppImage, macOS dmg, Windows zip), then
+   waits for approval on the `release` environment before publishing crates and PyPI and
+   creating a **draft** GitHub release.
+
+Running `release.yml` by hand (workflow dispatch) builds everything and publishes nothing.

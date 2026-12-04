@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sewana
+Comment=A native desktop UI for AI agents
+Exec=sewana %U
+Icon=dev.sewana.Sewana
+Categories=Development;Utility;
+StartupWMClass=dev.sewana.Sewana
+Terminal=false

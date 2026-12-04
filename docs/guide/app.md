@@ -1,0 +1,37 @@
+# Using the app
+
+## Agents
+
+The sidebar lists your agents. **+** adds one:
+
+- **URL**: an agent already serving AG-UI over HTTP + SSE (optionally with a bearer token).
+- **Launch locally**: `file.py:name` or `module:name`, optionally a uv project folder. The
+  app runs `sewana serve … -t stdio` (with `uv run --project` when a project is set),
+  keeps it running between messages, and stops it on quit.
+
+`sewana open --connect URL` opens the app on an agent; `--send TEXT` also sends a first
+message.
+
+## Chatting
+
+Enter sends, Shift+Enter adds a line, **Stop** cancels a run. Answers stream as markdown
+with tables and highlighted code. Tool calls appear as cards: click one for its arguments
+and result. Some tools have richer cards (plans, file writes, edits, subagent tasks).
+
+## Approvals
+
+When the agent pauses for you, the tool card turns amber with **Approve / Reject**. Once
+every pending question is answered, the run resumes on the same thread.
+
+## The workspace panel
+
+On the right, tabs appear as the agent uses them: **Plan**, **Files**, **Agents**
+(subagents), **State** (other shared state) and **Timeline** (runs, steps and tool calls
+with durations). A plain chat agent shows only the timeline.
+
+## History
+
+Every conversation is saved to `threads.sqlite3` in the data directory
+(`~/.local/share/sewana` on Linux, `~/Library/Application Support/sewana` on macOS,
+`%LOCALAPPDATA%\sewana` on Windows; `SEWANA_HOME` overrides). Settings live in
+`settings.json` in the config directory.
