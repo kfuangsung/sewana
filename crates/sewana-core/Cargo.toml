@@ -1,0 +1,23 @@
+[package]
+name = "sewana-core"
+description = "AG-UI 1.0 protocol types for Sewana: events, messages, RunAgentInput and JSON Patch state deltas. No async, no GPUI."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+json-patch.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[lints]
+workspace = true

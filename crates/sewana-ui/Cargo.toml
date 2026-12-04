@@ -1,0 +1,21 @@
+[package]
+name = "sewana-ui"
+description = "GPUI components for agent UIs: chat, streaming markdown, tool call cards with approvals, state, plan, files and subagent panels, run timeline."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+
+[dependencies]
+sewana-core.workspace = true
+sewana-store.workspace = true
+gpui-kit.workspace = true
+pulldown-cmark.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

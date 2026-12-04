@@ -1,0 +1,21 @@
+name: nightly-drift
+
+# Several adapters are still 0.x: catch breaking releases before users do.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Latest framework and adapter releases
+        run: uv sync --project python/sewana --all-extras --upgrade
+      - name: Versions under test
+        run: uv pip list --project python/sewana | grep -Ei 'ag-ui|langgraph|langchain|deepagents|pydantic-ai|crewai|llama-index'
+      - run: uv run --project python/sewana pytest -q python/sewana/tests
+      - name: Goldens unchanged under the latest releases
+        run: uv run --project python/sewana python scripts/record_golden.py --check

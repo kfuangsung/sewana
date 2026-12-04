@@ -1,0 +1,29 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"stepName": "model", "type": "STEP_STARTED"}
+{"parentMessageId": "msg-1", "toolCallId": "call-1", "toolCallName": "delete_file", "type": "TOOL_CALL_START"}
+{"delta": "{\"path\": \"r", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"delta": "eport.txt\"}", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"toolCallId": "call-1", "type": "TOOL_CALL_END"}
+{"stepName": "model", "type": "STEP_FINISHED"}
+{"stepName": "tools", "type": "STEP_STARTED"}
+{"snapshot": {"messages": [{"additional_kwargs": {}, "content": "Delete report.txt please.", "id": "msg-2", "response_metadata": {}, "type": "human"}, {"additional_kwargs": {}, "content": "", "id": "msg-1", "invalid_tool_calls": [], "name": "langgraph-interrupt", "response_metadata": {}, "tool_calls": [{"args": {"path": "report.txt"}, "id": "call-1", "name": "delete_file", "type": "tool_call"}], "type": "ai"}]}, "type": "STATE_SNAPSHOT"}
+{"messages": [{"content": "Delete report.txt please.", "id": "msg-2", "role": "user"}, {"content": "", "id": "msg-1", "name": "langgraph-interrupt", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"path\": \"report.txt\"}", "name": "delete_file"}, "id": "call-1", "type": "function"}]}], "type": "MESSAGES_SNAPSHOT"}
+{"stepName": "tools", "type": "STEP_FINISHED"}
+{"outcome": {"interrupts": [{"id": "int-1", "message": "Delete report.txt?", "metadata": {"langgraph": {"ns": null, "raw": {"action": "delete_file", "message": "Delete report.txt?", "path": "report.txt"}, "resumable": null, "when": null}}, "reason": "langgraph:interrupt"}], "type": "interrupt"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}
+{"protocolVersion": "1.0", "runId": "run-2", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"stepName": "tools", "type": "STEP_STARTED"}
+{"toolCallId": "call-1", "toolCallName": "delete_file", "type": "TOOL_CALL_START"}
+{"delta": "{\"path\": \"report.txt\"}", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"toolCallId": "call-1", "type": "TOOL_CALL_END"}
+{"content": "Deleted report.txt.", "messageId": "msg-3", "role": "tool", "toolCallId": "call-1", "type": "TOOL_CALL_RESULT"}
+{"snapshot": {"messages": [{"additional_kwargs": {}, "content": "Deleted report.txt.", "id": "msg-3", "name": "delete_file", "response_metadata": {}, "status": "success", "tool_call_id": "call-1", "type": "tool"}], "tools": []}, "type": "STATE_SNAPSHOT"}
+{"stepName": "tools", "type": "STEP_FINISHED"}
+{"stepName": "model", "type": "STEP_STARTED"}
+{"messageId": "msg-4", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "Deleted ", "messageId": "msg-4", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "report.txt.", "messageId": "msg-4", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-4", "type": "TEXT_MESSAGE_END"}
+{"stepName": "model", "type": "STEP_FINISHED"}
+{"snapshot": {"messages": [{"additional_kwargs": {}, "content": "Delete report.txt please.", "id": "msg-2", "response_metadata": {}, "type": "human"}, {"additional_kwargs": {}, "content": "", "id": "msg-1", "invalid_tool_calls": [], "name": "langgraph-interrupt", "response_metadata": {}, "tool_calls": [{"args": {"path": "report.txt"}, "id": "call-1", "name": "delete_file", "type": "tool_call"}], "type": "ai"}, {"additional_kwargs": {}, "content": "Deleted report.txt.", "id": "msg-3", "name": "delete_file", "response_metadata": {}, "status": "success", "tool_call_id": "call-1", "type": "tool"}, {"additional_kwargs": {}, "content": "Deleted report.txt.", "id": "msg-4", "invalid_tool_calls": [], "name": "langgraph-interrupt", "response_metadata": {}, "tool_calls": [], "type": "ai"}]}, "type": "STATE_SNAPSHOT"}
+{"messages": [{"content": "Delete report.txt please.", "id": "msg-2", "role": "user"}, {"content": "", "id": "msg-1", "name": "langgraph-interrupt", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"path\": \"report.txt\"}", "name": "delete_file"}, "id": "call-1", "type": "function"}]}, {"content": "Deleted report.txt.", "id": "msg-3", "role": "tool", "toolCallId": "call-1"}, {"content": "Deleted report.txt.", "id": "msg-4", "name": "langgraph-interrupt", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"runId": "run-2", "threadId": "thread-1", "type": "RUN_FINISHED"}

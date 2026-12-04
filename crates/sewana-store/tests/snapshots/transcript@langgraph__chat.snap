@@ -1,0 +1,9 @@
+---
+source: crates/sewana-store/tests/golden_replay.rs
+expression: thread.transcript()
+---
+run run-1: succeeded
+  steps: model
+
+[user msg-2] Hello there!
+[assistant msg-1] Hello! I'm a scripted test agent. How can I help you today?

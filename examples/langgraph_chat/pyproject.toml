@@ -1,0 +1,11 @@
+[project]
+name = "sewana-example-langgraph-chat"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["sewana[langgraph]"]
+
+[tool.uv.sources]
+sewana = { path = "../../python/sewana", editable = true }
+
+[tool.uv]
+package = false

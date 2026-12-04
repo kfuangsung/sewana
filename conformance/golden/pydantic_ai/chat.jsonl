@@ -1,0 +1,16 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "Hello! ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "I'm ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "a ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "scripted ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "test ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "agent. ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "How ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "can ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "I ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "help ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "you ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "today?", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-1", "type": "TEXT_MESSAGE_END"}
+{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

@@ -1,0 +1,17 @@
+{
+  "name": "state",
+  "description": "Shared state: the client sends a shopping list; a tool adds an item and the agent publishes the new state.",
+  "frameworks": ["langgraph", "pydantic_ai", "crewai", "llamaindex"],
+  "legs": [
+    {
+      "input": {
+        "state": { "items": ["eggs"] },
+        "messages": [{ "id": "user-1", "role": "user", "content": "Add milk to my shopping list." }]
+      }
+    }
+  ],
+  "script": [
+    { "tool_calls": [{ "name": "add_item", "args": { "item": "milk" } }] },
+    { "text": "Done: your list now has eggs and milk." }
+  ]
+}

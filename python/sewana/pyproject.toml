@@ -1,0 +1,49 @@
+[project]
+name = "sewana"
+version = "0.1.0"
+description = "Serve any AG-UI agent (LangGraph, PydanticAI, CrewAI, LlamaIndex) to the Sewana desktop client with one call."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.11"
+authors = [{ name = "Kachain Fuangsung" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Framework :: FastAPI",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "ag-ui-protocol>=1.0,<2",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+langgraph = ["ag-ui-langgraph>=0.1,<0.2", "langgraph>=1.0", "langchain>=1.0"]
+deepagents = ["sewana[langgraph]", "deepagents>=0.7"]
+pydantic-ai = ["pydantic-ai-slim[ag-ui]>=2"]
+crewai = ["crewai>=1.0"]
+llamaindex = ["llama-index-protocols-ag-ui>=0.7", "llama-index-core"]
+all = ["sewana[langgraph,deepagents,pydantic-ai,crewai,llamaindex]"]
+
+[project.scripts]
+sewana = "sewana.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27", "ruff>=0.6"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = [
+    # LangGraph's runtime context trips a pydantic serializer warning; harmless.
+    "ignore:Pydantic serializer warnings:UserWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

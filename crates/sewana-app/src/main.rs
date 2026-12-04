@@ -1,0 +1,51 @@
+//! `sewana`: the desktop client, plus headless helper commands.
+
+// Shared with the GUI; the headless build only uses part of them.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod connections;
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod settings;
+mod tail;
+
+#[cfg(feature = "gui")]
+mod app;
+#[cfg(feature = "gui")]
+mod launcher;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(name = "sewana", version, about = "A native desktop client for AG-UI agents")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run an agent once and print its live AG-UI event stream.
+    Tail(tail::TailArgs),
+    /// Open the desktop app (the default).
+    #[cfg(feature = "gui")]
+    Open,
+}
+
+fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("SEWANA_LOG").unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::Tail(args)) => tail::run(args),
+        #[cfg(feature = "gui")]
+        Some(Command::Open) | None => app::run(),
+        #[cfg(not(feature = "gui"))]
+        None => {
+            eprintln!("this build of sewana has no GUI (built without the `gui` feature); try `sewana tail --help`");
+            std::process::exit(2);
+        }
+    }
+}

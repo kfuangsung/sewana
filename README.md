@@ -1,0 +1,44 @@
+# Sewana (เสวนา)
+
+A native desktop UI for AI agents, built on Rust's [GPUI](https://gpui.rs). It speaks the
+[AG-UI](https://docs.ag-ui.com) protocol, so one client works with LangGraph, LangChain,
+Deep Agents, PydanticAI, CrewAI and LlamaIndex. Think CopilotKit-style agent UI, but native:
+no browser, no Electron.
+
+*Sewana* means both "keeping company with the wise" (Pali *sevanā*) and "a discussion" (modern Thai).
+
+## Quick start
+
+Serve any supported agent with one call:
+
+```python
+from sewana import serve
+
+serve(agent)   # LangGraph graph, create_agent(), create_deep_agent(), PydanticAI Agent, CrewAI Crew/Flow, LlamaIndex Workflow
+```
+
+or from the shell: `pip install "sewana[langgraph]"`, then `sewana serve my_agent.py:graph`.
+
+Open the Sewana app and connect to `http://127.0.0.1:8000/`, or let the app launch the agent
+itself over stdio. To see the raw stream: `sewana tail http://127.0.0.1:8000/ -m "Hello"`.
+
+## What's in the repo
+
+| Part | What it is |
+| --- | --- |
+| [`sewana-core`](crates/sewana-core) | AG-UI 1.0 types (serde), JSON Patch state deltas. No async, no GPUI. |
+| [`sewana-transport`](crates/sewana-transport) | HTTP/SSE and stdio clients on a private Tokio runtime; events arrive over executor-agnostic channels. |
+| [`sewana-store`](crates/sewana-store) | Pure reducer from events to a thread model; capability detection; SQLite persistence. |
+| [`sewana-ui`](crates/sewana-ui) | GPUI components: chat, streaming markdown, tool cards with approvals, state, plan, files, subagents, timeline. |
+| [`sewana-app`](crates/sewana-app) | The desktop app (binary `sewana`), plus the headless `sewana tail`. |
+| [`python/sewana`](python/sewana) | `serve(agent)`: wraps each framework's official AG-UI adapter; HTTP and stdio transports; CLI. |
+| [`conformance/`](conformance) | Scenarios and recorded golden event streams, shared by both test suites. |
+| [`examples/`](examples) | Runnable agents per framework (offline by default, real models via `SEWANA_MODEL`). |
+
+Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
+[docs/decisions](docs/decisions); contributor setup is in [docs/development.md](docs/development.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
+at your option.

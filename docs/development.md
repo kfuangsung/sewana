@@ -1,0 +1,58 @@
+# Development
+
+## Layout
+
+See the repo tree in the design doc. In short: `crates/` is the Rust workspace, `python/sewana`
+the Python package, `conformance/` the scenarios and golden streams both sides test against,
+and `examples/` contains runnable agents.
+
+## Prerequisites
+
+- Rust: `rust-toolchain.toml` pins 1.100.1; rustup installs it on first build.
+- Python: [uv](https://docs.astral.sh/uv/) 0.9+, Python 3.11 to 3.13.
+- Linux system packages for GPUI (Debian/Ubuntu):
+
+  ```sh
+  sudo apt install libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+      libwayland-dev libx11-xcb-dev libvulkan-dev libzstd-dev
+  ```
+
+  The headless crates (`sewana-core`, `sewana-transport`, `sewana-store`) and the headless
+  binary (`cargo build -p sewana-app --no-default-features`) do not need them.
+
+## Everyday commands
+
+```sh
+cargo test                                   # headless crates (the default members)
+cargo test --workspace                       # everything, GPUI included
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+
+cd python/sewana
+uv sync --extra langgraph --extra deepagents --extra pydantic-ai
+uv run pytest
+uv run ruff check src tests
+```
+
+## Golden streams
+
+Golden streams are the contract between the two halves:
+- `python/sewana/tests/test_conformance.py` proves each adapter still produces them.
+- `crates/sewana-core/tests/golden_roundtrip.rs` and `crates/sewana-store/tests/golden_replay.rs`
+  prove the client consumes them.
+
+```sh
+uv run --project python/sewana python scripts/record_golden.py           # re-record all
+uv run --project python/sewana python scripts/record_golden.py --check   # CI: fail on drift
+cargo run -p sewana-store --example capability_matrix > docs/capabilities.md
+INSTA_UPDATE=always cargo test -p sewana-store                           # refresh transcripts
+```
+
+Review a golden diff like a code diff: it is a behaviour change in a framework or adapter.
+
+## Debugging an agent
+
+```sh
+cargo run -p sewana-app --no-default-features -- tail http://127.0.0.1:8000/ -m "hi" --transcript
+cargo run -p sewana-app --no-default-features -- tail --stdio "uv run sewana serve agent.py:graph -t stdio"
+```
