@@ -14,8 +14,11 @@ keywords.workspace = true
 sewana-core.workspace = true
 sewana-store.workspace = true
 gpui-kit.workspace = true
-pulldown-cmark.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+sewana-core.workspace = true
 
 [lints]
 workspace = true

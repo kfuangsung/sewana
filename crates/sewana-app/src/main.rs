@@ -27,7 +27,7 @@ enum Command {
     Tail(tail::TailArgs),
     /// Open the desktop app (the default).
     #[cfg(feature = "gui")]
-    Open,
+    Open(app::OpenArgs),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -41,10 +41,14 @@ fn main() -> anyhow::Result<()> {
     match cli.command {
         Some(Command::Tail(args)) => tail::run(args),
         #[cfg(feature = "gui")]
-        Some(Command::Open) | None => app::run(),
+        Some(Command::Open(args)) => app::run(args),
+        #[cfg(feature = "gui")]
+        None => app::run(app::OpenArgs::default()),
         #[cfg(not(feature = "gui"))]
         None => {
-            eprintln!("this build of sewana has no GUI (built without the `gui` feature); try `sewana tail --help`");
+            eprintln!(
+                "this build of sewana has no GUI (built without the `gui` feature); try `sewana tail --help`"
+            );
             std::process::exit(2);
         }
     }

@@ -18,7 +18,9 @@ and `examples/` contains runnable agents.
   ```
 
   The headless crates (`sewana-core`, `sewana-transport`, `sewana-store`) and the headless
-  binary (`cargo build -p sewana-app --no-default-features`) do not need them.
+  binary (`cargo build -p sewana-app --no-default-features`) do not need them. Without
+  sudo, `scripts/linux-gpui-sysroot.sh` unpacks the headers into `target/sysroot`; then
+  `. target/sysroot/env.sh` before building.
 
 ## Everyday commands
 
@@ -33,6 +35,23 @@ uv sync --extra langgraph --extra deepagents --extra pydantic-ai
 uv run pytest
 uv run ruff check src tests
 ```
+
+## Testing the UI without a screen
+
+GUI tests run in invisible windows (GPUI Kit's test platform): they click buttons, type
+into the composer and check what the views emit. They need no display and run in CI.
+
+```sh
+cargo test -p sewana-ui -p sewana-app                                      # UI tests
+cargo test -p sewana-app screenshots -- --ignored                           # PNGs in target/screenshots/
+cargo test --release -p sewana-app perf -- --ignored --nocapture            # frame-time gates
+```
+
+Screenshots render offscreen with the GPU (Vulkan, or a software driver such as lavapipe).
+The perf gates stream ~10,000 tokens of markdown and a 60-tool-call Deep Agents session
+through the real workspace and fail if the 95th-percentile frame (layout + paint) exceeds
+16.7 ms. They measure the UI thread, not presentation on a real display; see
+`docs/testing/manual-checklist.md` for the on-screen check.
 
 ## Golden streams
 

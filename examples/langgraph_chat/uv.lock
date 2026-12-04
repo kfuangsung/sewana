@@ -911,15 +911,16 @@ langgraph = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ag-ui-crewai", marker = "python_full_version < '3.14' and extra == 'crewai'", specifier = ">=1.1,<2" },
     { name = "ag-ui-langgraph", marker = "extra == 'langgraph'", specifier = ">=0.1,<0.2" },
     { name = "ag-ui-protocol", specifier = ">=1.0,<2" },
-    { name = "crewai", marker = "extra == 'crewai'", specifier = ">=1.0" },
+    { name = "crewai", marker = "python_full_version < '3.14' and extra == 'crewai'", specifier = ">=1.15.7" },
     { name = "deepagents", marker = "extra == 'deepagents'", specifier = ">=0.7" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "langchain", marker = "extra == 'langgraph'", specifier = ">=1.0" },
     { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1.0" },
-    { name = "llama-index-core", marker = "extra == 'llamaindex'" },
-    { name = "llama-index-protocols-ag-ui", marker = "extra == 'llamaindex'", specifier = ">=0.7" },
+    { name = "llama-index-core", marker = "python_full_version < '3.14' and extra == 'llamaindex'", specifier = ">=0.14.1" },
+    { name = "llama-index-protocols-ag-ui", marker = "python_full_version < '3.14' and extra == 'llamaindex'", specifier = ">=0.7,<0.8" },
     { name = "pydantic-ai-slim", extras = ["ag-ui"], marker = "extra == 'pydantic-ai'", specifier = ">=2" },
     { name = "sewana", extras = ["langgraph"], marker = "extra == 'deepagents'" },
     { name = "sewana", extras = ["langgraph", "deepagents", "pydantic-ai", "crewai", "llamaindex"], marker = "extra == 'all'" },

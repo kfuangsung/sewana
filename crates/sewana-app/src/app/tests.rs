@@ -1,0 +1,497 @@
+//! Workspace tests: headless windows (no desktop), plus opt-in offscreen screenshots.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use gpui_kit::{AppContext, TestAppContext, WindowOptions, test::TestWindowExt};
+use serde_json::json;
+use sewana_core::{Event, RunAgentInput};
+use sewana_store::Store;
+use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
+
+use super::{AgentClient, Workspace};
+use crate::{connections::Connection, settings::Settings};
+
+fn golden(framework: &str, scenario: &str) -> Vec<Event> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/golden")
+        .join(framework)
+        .join(format!("{scenario}.jsonl"));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Event::from_json(l).expect("golden event"))
+        .collect()
+}
+
+fn first_leg(events: Vec<Event>) -> Vec<Event> {
+    let end = events.iter().position(Event::is_terminal).map_or(events.len(), |i| i + 1);
+    events.into_iter().take(end).collect()
+}
+
+fn test_settings() -> Settings {
+    // Port 9 (discard) never answers, so nothing reaches a real agent.
+    let agent = Connection::http("Test agent", "http://127.0.0.1:9/");
+    Settings { last_connection: Some(agent.id.clone()), connections: vec![agent], ..Settings::default() }
+}
+
+/// Records each run's input and hands the test the sender for its updates.
+#[derive(Default)]
+struct FakeClient {
+    runs: RefCell<Vec<(RunAgentInput, async_channel::Sender<RunUpdate>)>>,
+}
+
+impl AgentClient for FakeClient {
+    fn run(&self, _: &AgentEndpoint, input: RunAgentInput) -> RunHandle {
+        let (tx, rx) = async_channel::unbounded();
+        let run_id = input.run_id.clone();
+        self.runs.borrow_mut().push((input, tx));
+        RunHandle::detached(run_id, rx)
+    }
+
+    fn info(
+        &self,
+        _: &AgentEndpoint,
+    ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>> {
+        None
+    }
+}
+
+fn workspace_with(
+    client: Rc<FakeClient>,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<Workspace>,
+) -> Workspace {
+    let store = Store::open_in_memory().expect("store");
+    Workspace::with_parts(test_settings(), Some(store), None, client, false, window, cx)
+}
+
+fn workspace(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace>) -> Workspace {
+    workspace_with(Rc::new(FakeClient::default()), window, cx)
+}
+
+/// Push a run's events (and the end of the stream) as the transport would.
+fn stream(client: &FakeClient, run: usize, events: &[Event]) {
+    let runs = client.runs.borrow();
+    let tx = &runs[run].1;
+    for event in events {
+        tx.try_send(RunUpdate::Event(event.clone())).expect("send");
+    }
+    tx.try_send(RunUpdate::Done).expect("done");
+}
+
+/// Show a finished conversation as if it had streamed (user message + golden events).
+fn load_conversation(
+    ws: &mut Workspace,
+    user: &str,
+    events: &[Event],
+    cx: &mut gpui_kit::Context<Workspace>,
+) {
+    let model = ws.model().clone();
+    model.update(cx, |model, cx| {
+        model.add_user_message("user-1".into(), user.into(), cx);
+        let batch: Vec<_> =
+            events.iter().enumerate().map(|(i, e)| (e.clone(), Some(1_000 + 40 * i as u64))).collect();
+        model.apply_batch(&batch, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| workspace(window, cx))
+            })
+        })
+        .expect("window");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connect-save").is_none());
+        window.click("add-agent", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("connect-save").is_some(), "the add-agent form opens");
+        window.click("connect-cancel", cx);
+    })
+    .expect("ui");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("connect-save").is_none(), "cancel closes it");
+    })
+    .expect("ui");
+    let (threads, current) =
+        ws.read_with(cx, |ws, _| (ws.threads().len(), ws.current_thread_id().map(str::to_string)));
+    assert_eq!((threads, current), (0, None));
+}
+
+#[gpui_kit::test]
+fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+
+    // Send: a thread is created, titled and saved; a run starts with the user message.
+    ws.update(cx, |ws, cx| ws.send("Delete report.txt please.".into(), cx));
+    let (threads, running, title) = ws.read_with(cx, |ws, _| {
+        (ws.threads().len(), ws.is_running(), ws.threads().first().and_then(|t| t.title.clone()))
+    });
+    assert_eq!((threads, running), (1, true));
+    assert_eq!(title.as_deref(), Some("Delete report.txt please."));
+    let thread_id = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)).expect("thread id");
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].0.thread_id, thread_id);
+        assert!(runs[0].0.resume.is_none());
+    }
+
+    // The agent pauses for approval.
+    let leg1: Vec<Event> = first_leg(golden("langgraph", "interrupt"))
+        .into_iter()
+        .map(|e| retarget(e, &thread_id, &client.runs.borrow()[0].0.run_id))
+        .collect();
+    stream(&client, 0, &leg1);
+    cx.run_until_parked();
+    let call_id = ws.read_with(cx, |ws, cx| {
+        let thread = &ws.model().read(cx).thread;
+        assert_eq!(thread.pending_interrupts().len(), 1, "paused for approval");
+        thread.tool_calls.iter().find(|c| c.name == "delete_file").expect("call").id.clone()
+    });
+    assert!(!ws.read_with(cx, |ws, _| ws.is_running()), "the run ended");
+
+    // Approve in the UI: the workspace resumes the same thread with the answer.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("approve-{call_id}"), cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 2, "resumed");
+        let resume = runs[1].0.resume.clone().expect("resume entries");
+        assert_eq!(resume.len(), 1);
+        assert_eq!(resume[0].payload, Some(serde_json::json!({"approved": true})));
+        assert_eq!(runs[1].0.thread_id, thread_id);
+    }
+
+    // Everything was logged: reopening the thread from SQLite gives the same conversation.
+    let (live, reloaded) = ws.update(cx, |ws, cx| {
+        let live = ws.model().read(cx).thread.transcript();
+        ws.open_thread(&thread_id, cx);
+        (live, ws.model().read(cx).thread.transcript())
+    });
+    assert_eq!(live, reloaded);
+}
+
+#[gpui_kit::test]
+fn a_transport_failure_closes_the_run(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (_, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
+    {
+        let runs = client.runs.borrow();
+        let tx = &runs[0].1;
+        let started = format!(
+            r#"{{"type":"RUN_STARTED","threadId":"{}","runId":"{}"}}"#,
+            runs[0].0.thread_id, runs[0].0.run_id
+        );
+        tx.try_send(RunUpdate::Event(Event::from_json(&started).expect("event"))).expect("send");
+        tx.try_send(RunUpdate::Failed(TransportError::Closed)).expect("send");
+    }
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, cx| {
+        assert!(!ws.is_running());
+        let thread = &ws.model().read(cx).thread;
+        assert!(!thread.is_running(), "the thread is not left spinning");
+        assert!(matches!(
+            thread.runs.last().map(|r| &r.status),
+            Some(sewana_store::RunStatus::Failed { .. })
+        ));
+    });
+}
+
+/// Golden ids are placeholders; point thread/run ids at the live ones.
+fn retarget(event: Event, thread_id: &str, run_id: &str) -> Event {
+    let mut value: serde_json::Value = serde_json::from_str(&event.to_json()).expect("json");
+    if let Some(obj) = value.as_object_mut() {
+        if obj.contains_key("threadId") {
+            obj.insert("threadId".into(), thread_id.into());
+        }
+        if obj.contains_key("runId") {
+            obj.insert("runId".into(), run_id.into());
+        }
+    }
+    Event::from_json(&value.to_string()).expect("event")
+}
+
+/// Offscreen screenshots of the real workspace (needs a GPU or software Vulkan):
+/// `cargo test -p sewana-app screenshots -- --ignored`, written to target/screenshots/.
+#[test]
+#[ignore = "renders with the GPU; run on demand"]
+fn screenshots() {
+    use gpui_kit::{HeadlessAppContext, px, size};
+
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    std::fs::create_dir_all(&out).expect("screenshot dir");
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    type Scene = (&'static str, &'static str, Vec<Event>, bool);
+    let files_tab = |name: &str| name.ends_with("_files");
+    let scenes: Vec<Scene> = vec![
+        ("tool_call", "What's the weather in Bangkok?", golden("langgraph", "tool_call"), false),
+        ("approval", "Delete report.txt please.", first_leg(golden("langgraph", "interrupt")), false),
+        ("deep_agent", "Research Thai silk and save notes.", golden("deepagents", "subagents"), false),
+        ("deep_agent_dark", "Research Thai silk and save notes.", golden("deepagents", "subagents"), true),
+        ("long_answer", "Write a long answer.", long_answer_events(900), false),
+        ("deep_agent_files", "Research Thai silk and save notes.", golden("deepagents", "subagents"), false),
+    ];
+    for (name, user, events, dark) in scenes {
+        let mut cx = HeadlessAppContext::with_platform(
+            text_system.clone(),
+            std::sync::Arc::new(gpui_kit::assets::Assets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let handle = cx
+            .open_window(size(px(1280.), px(820.)), |window, cx| {
+                let ws = cx.new(|cx| {
+                    let mut ws = workspace(window, cx);
+                    if dark {
+                        super::apply_theme(crate::settings::ThemeChoice::Dark, window, cx);
+                    }
+                    load_conversation(&mut ws, user, &events, cx);
+                    if files_tab(name) {
+                        ws.panel.update(cx, |panel, cx| panel.select(sewana_ui::PanelTab::Files, cx));
+                    }
+                    ws
+                });
+                cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
+            })
+            .expect("headless window");
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(handle.into()).expect("screenshot");
+        let path = out.join(format!("{name}.png"));
+        image.save(&path).expect("save png");
+        eprintln!("wrote {}", path.display());
+    }
+}
+
+// ------------------------------------------------------------------ performance gates
+
+/// Frame timings: what each frame of layout + paint cost on the UI thread.
+struct FrameStats(Vec<std::time::Duration>);
+
+impl FrameStats {
+    fn pct(&self, p: f64) -> f64 {
+        let mut ms: Vec<f64> = self.0.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
+        ms.sort_by(|a, b| a.total_cmp(b));
+        ms[((ms.len() - 1) as f64 * p).round() as usize]
+    }
+
+    fn report(&self, name: &str) -> String {
+        format!(
+            "{name}: {} frames, p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+            self.0.len(),
+            self.pct(0.5),
+            self.pct(0.95),
+            self.pct(0.99),
+            self.pct(1.0)
+        )
+    }
+}
+
+/// Drive `frames` through a real-text headless window: apply each frame's events, let
+/// background parsing settle, then time one draw (layout, prepaint, paint).
+fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
+    use gpui_kit::{HeadlessAppContext, px, size};
+
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let mut cx =
+        HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(gpui_kit::assets::Assets), || {
+            Ok(None)
+        });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut model = None;
+    let handle = cx
+        .open_window(size(px(1280.), px(820.)), |window, cx| {
+            let ws = cx.new(|cx| {
+                let ws = workspace(window, cx);
+                let m = ws.model().clone();
+                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user.into(), cx));
+                model = Some(m);
+                ws
+            });
+            cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
+        })
+        .expect("headless window");
+    let model = model.expect("model");
+    let mut stats = Vec::with_capacity(frames.len());
+    for (i, events) in frames.into_iter().enumerate() {
+        let batch: Vec<_> = events.into_iter().map(|e| (e, Some(i as u64 * 16))).collect();
+        cx.update(|cx| model.update(cx, |m, cx| m.apply_batch(&batch, cx)));
+        cx.run_until_parked();
+        let start = std::time::Instant::now();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx)).expect("draw");
+        stats.push(start.elapsed());
+    }
+    let transcript = cx.update(|cx| model.read(cx).thread.transcript());
+    (FrameStats(stats), transcript)
+}
+
+fn ev(json: serde_json::Value) -> Event {
+    Event::from_json(&json.to_string()).expect("event")
+}
+
+/// About 10,000 tokens of mixed markdown, cut into ~4-character tokens.
+fn long_answer() -> Vec<String> {
+    let mut text = String::new();
+    for section in 0..85 {
+        text.push_str(&format!("## Section {section}\n\nThe agent explains a point in some detail, with **bold**, *italics* and `inline code`, then moves on to the next idea. "));
+        text.push_str(
+            "It keeps going for a while so paragraphs wrap across several lines in the chat column.\n\n",
+        );
+        text.push_str("- first point about the topic\n- second point, a little longer than the first\n- third point\n\n");
+        text.push_str(
+            "| Name | Value | Note |\n| --- | --- | --- |\n| alpha | 1 | first |\n| beta | 2 | second |\n\n",
+        );
+        text.push_str("```rust\nfn main() {\n    let total: u32 = (1..=10).sum();\n    println!(\"{total}\");\n}\n```\n\n");
+    }
+    let chars: Vec<char> = text.chars().collect();
+    chars.chunks(4).map(|c| c.iter().collect()).collect()
+}
+
+/// The first `tokens` of the long answer, still streaming.
+fn long_answer_events(tokens: usize) -> Vec<Event> {
+    let text: String = long_answer().into_iter().take(tokens).collect();
+    vec![
+        ev(json!({"type": "RUN_STARTED", "threadId": "t", "runId": "r"})),
+        ev(json!({"type": "TEXT_MESSAGE_START", "messageId": "a", "role": "assistant"})),
+        ev(json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": text})),
+    ]
+}
+
+#[test]
+#[ignore = "performance gate; run with --release"]
+fn perf_streams_10k_tokens() {
+    let tokens = long_answer();
+    assert!(tokens.len() >= 10_000, "{} tokens", tokens.len());
+    let mut frames = vec![vec![
+        ev(json!({"type": "RUN_STARTED", "threadId": "t", "runId": "r"})),
+        ev(json!({"type": "TEXT_MESSAGE_START", "messageId": "a", "role": "assistant"})),
+    ]];
+    // A fast model: about 10 tokens per 16 ms frame (~600 tokens/s).
+    for chunk in tokens.chunks(10) {
+        frames.push(
+            chunk
+                .iter()
+                .map(|t| ev(json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": "a", "delta": t})))
+                .collect(),
+        );
+    }
+    frames.push(vec![
+        ev(json!({"type": "TEXT_MESSAGE_END", "messageId": "a"})),
+        ev(json!({"type": "RUN_FINISHED", "threadId": "t", "runId": "r"})),
+    ]);
+    let (stats, transcript) = run_frames(frames, "Write a long answer.");
+    eprintln!("{}", stats.report("10k-token stream"));
+    for (q, part) in stats.0.chunks(stats.0.len() / 4 + 1).enumerate() {
+        let mean = part.iter().map(|d| d.as_secs_f64()).sum::<f64>() / part.len() as f64 * 1000.0;
+        let max = part.iter().map(|d| d.as_secs_f64() * 1000.0).fold(0.0, f64::max);
+        eprintln!("  quarter {}: mean {mean:.2} ms, max {max:.2} ms", q + 1);
+    }
+    assert!(transcript.contains("Section 84"));
+    assert!(stats.pct(0.95) < 16.7, "{}", stats.report("10k-token stream"));
+}
+
+#[test]
+#[ignore = "performance gate; run with --release"]
+fn perf_deep_agent_60_tool_calls() {
+    let mut frames = vec![vec![ev(json!({"type": "RUN_STARTED", "threadId": "t", "runId": "r"}))]];
+    let mut files = serde_json::Map::new();
+    let mut todos: Vec<serde_json::Value> = (0..12)
+        .map(|i| json!({"content": format!("Step {i} of the research plan"), "status": "pending"}))
+        .collect();
+    for i in 0..60 {
+        let call = format!("call-{i}");
+        let (name, args) = match i % 4 {
+            0 => {
+                todos[(i / 5).min(11)]["status"] = json!("in_progress");
+                ("write_todos", json!({"todos": todos}))
+            }
+            1 => (
+                "task",
+                json!({"description": format!("Look into topic {i}"), "subagent_type": "general-purpose"}),
+            ),
+            2 => (
+                "write_file",
+                json!({"file_path": format!("/notes/{i}.md"), "content": format!("# Notes {i}\n\n- fact one\n- fact two\n")}),
+            ),
+            _ => ("read_file", json!({"file_path": format!("/notes/{}.md", i - 1)})),
+        };
+        let mut frame = vec![
+            ev(
+                json!({"type": "TOOL_CALL_START", "toolCallId": call, "toolCallName": name, "parentMessageId": format!("m-{i}")}),
+            ),
+            ev(json!({"type": "TOOL_CALL_ARGS", "toolCallId": call, "delta": args.to_string()})),
+            ev(json!({"type": "TOOL_CALL_END", "toolCallId": call})),
+        ];
+        if name == "task" {
+            let sub = format!("sub-{i}");
+            frame.push(ev(json!({"type": "SUBAGENT_STARTED", "subagentRunId": sub, "name": "general-purpose", "parentToolCallId": call})));
+            frame.push(ev(json!({"type": "TEXT_MESSAGE_START", "messageId": format!("s-{i}"), "role": "assistant", "subagentRunId": sub})));
+            frame.push(ev(json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": format!("s-{i}"), "delta": "Found three useful facts.", "subagentRunId": sub})));
+            frame.push(ev(
+                json!({"type": "TEXT_MESSAGE_END", "messageId": format!("s-{i}"), "subagentRunId": sub}),
+            ));
+            frame.push(ev(json!({"type": "SUBAGENT_FINISHED", "subagentRunId": sub, "result": "done"})));
+        }
+        if name == "write_file" {
+            files.insert(
+                format!("/notes/{i}.md"),
+                json!({"content": format!("# Notes {i}\n\n- fact one\n- fact two\n")}),
+            );
+        }
+        frame.push(ev(json!({"type": "TOOL_CALL_RESULT", "messageId": format!("r-{i}"), "toolCallId": call, "content": "ok"})));
+        frame.push(ev(json!({"type": "STATE_SNAPSHOT", "snapshot": {"todos": todos, "files": files}})));
+        frames.push(frame);
+        // A few idle frames between calls, as when the model is thinking.
+        frames.extend((0..3).map(|_| Vec::new()));
+    }
+    frames.push(vec![ev(json!({"type": "RUN_FINISHED", "threadId": "t", "runId": "r"}))]);
+    let (stats, transcript) = run_frames(frames, "Research everything.");
+    eprintln!("{}", stats.report("60 tool calls"));
+    assert!(transcript.contains("call-59"));
+    assert!(stats.pct(0.95) < 16.7, "{}", stats.report("60 tool calls"));
+}

@@ -1,6 +1,14 @@
 # sewana-app
 
-The Sewana desktop app (binary `sewana`): agent connections, thread sidebar, settings, and
-launching local agents over stdio. `sewana tail <url>` prints an agent's live AG-UI stream
-and needs no GUI (`--no-default-features` builds it headless). Part of
+The Sewana desktop app (binary `sewana`): agents (HTTP URLs, or local agents it launches
+over stdio), a thread sidebar backed by SQLite, the chat and the agent workspace panels.
+
+```sh
+sewana                                              # open the app
+sewana open --connect http://127.0.0.1:8000/        # open on that agent
+sewana open --connect URL --send "hello"            # and send a first message
+sewana tail http://127.0.0.1:8000/ -m "hi"          # print the live AG-UI stream, no GUI
+```
+
+`--no-default-features` builds the headless binary (`tail` only). Part of
 [Sewana](https://github.com/kfuangsung/sewana).
