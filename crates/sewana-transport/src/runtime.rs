@@ -201,12 +201,17 @@ impl Transport {
     }
 }
 
-impl Drop for Transport {
-    fn drop(&mut self) {
+impl Transport {
+    /// Stop every agent this transport launched, waiting (up to a few seconds each) for
+    /// them to exit. Call it before the process exits; dropping the transport does too.
+    pub fn shutdown_agents(&self) {
         let slots: Vec<StdioSlot> = match self.stdio.lock() {
             Ok(mut map) => map.drain().map(|(_, s)| s).collect(),
             Err(_) => Vec::new(),
         };
+        if slots.is_empty() {
+            return;
+        }
         self.runtime.block_on(async {
             for slot in slots {
                 if let Some(process) = slot.lock().await.take() {
@@ -214,6 +219,12 @@ impl Drop for Transport {
                 }
             }
         });
+    }
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.shutdown_agents();
     }
 }
 

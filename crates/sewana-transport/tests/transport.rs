@@ -339,3 +339,24 @@ sleep 5"#;
     }
     assert!(saw_error);
 }
+
+#[test]
+fn shutdown_agents_stops_launched_processes() {
+    let pid_file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("agent-{}.pid", std::process::id()));
+    let script = format!(
+        r#"echo $$ > '{}'
+echo '{{"type":"CUSTOM","name":"sewana.ready","value":{{"name":"idle","framework":"custom","protocolVersion":"1.0","sewana":"0.1.0"}}}}'
+while read -r line; do :; done"#,
+        pid_file.display()
+    );
+    let transport = Transport::new().expect("transport");
+    let endpoint = AgentEndpoint::Stdio(script_agent(&script));
+    transport.info(&endpoint).recv_blocking().expect("info").expect("ok").expect("some");
+    let pid = std::fs::read_to_string(&pid_file).expect("pid").trim().to_string();
+    let alive =
+        |pid: &str| std::process::Command::new("kill").args(["-0", pid]).status().is_ok_and(|s| s.success());
+    assert!(alive(&pid), "agent running");
+    transport.shutdown_agents();
+    assert!(!alive(&pid), "agent stopped");
+    let _ = std::fs::remove_file(pid_file);
+}

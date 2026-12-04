@@ -44,6 +44,8 @@ pub trait AgentClient {
         &self,
         endpoint: &AgentEndpoint,
     ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>>;
+    /// Stop agents this client launched (on quit).
+    fn shutdown(&self) {}
 }
 
 impl AgentClient for Transport {
@@ -56,6 +58,10 @@ impl AgentClient for Transport {
         endpoint: &AgentEndpoint,
     ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>> {
         Some(Transport::info(self, endpoint))
+    }
+
+    fn shutdown(&self) {
+        self.shutdown_agents();
     }
 }
 
@@ -115,9 +121,16 @@ impl Workspace {
         let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
         let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
         let panel = cx.new(|cx| SidePanel::new(model.clone(), cx));
-        let subscriptions = vec![cx.subscribe_in(&chat, window, |this, _, event: &ChatEvent, window, cx| {
-            this.on_chat_event(event.clone(), window, cx)
-        })];
+        let subscriptions = vec![
+            cx.subscribe_in(&chat, window, |this, _, event: &ChatEvent, window, cx| {
+                this.on_chat_event(event.clone(), window, cx)
+            }),
+            // GPUI may exit without dropping views: stop launched agents explicitly.
+            cx.on_app_quit(|this, _| {
+                this.client.shutdown();
+                async {}
+            }),
+        ];
         let connection = settings
             .last_connection
             .as_deref()
