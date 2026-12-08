@@ -32,5 +32,6 @@ every framework. Both extras need Python 3.11–3.13 (their integrations do not 
 `@human_feedback` pause and LlamaIndex interrupts are not wired yet. See
 `docs/capabilities.md` for what each adapter emits.
 
-Routes: `POST /` (run, `text/event-stream`), `GET /health`, `GET /info`. `--token` (or
+Routes: `POST /` (run, `text/event-stream`), `GET /` (what this endpoint is; a page in a
+browser), `GET /health`, `GET /info`. `--token` (or
 `SEWANA_TOKEN`) requires `Authorization: Bearer <token>`.

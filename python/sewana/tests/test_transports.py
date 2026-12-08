@@ -186,3 +186,36 @@ def test_stdio_cli_keeps_stdout_clean(tmp_path, scenario):
     assert events[-1]["type"] == "RUN_FINISHED"
     assert "subprocess noise" in proc.stderr
     assert "import-time print" in proc.stderr
+
+
+async def test_http_get_root_explains_itself(chat_adapter):
+    """Opening the URL in a browser shows what this is instead of 405."""
+    app = create_app(chat_adapter)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        page = await c.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
+        assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
+        assert chat_adapter.name in page.text and "POST" in page.text
+        data = (await c.get("/")).json()
+        assert data["agent"]["framework"] == "pydantic_ai"
+        assert data["run"] == {"method": "POST", "path": "/", "accept": "text/event-stream"}
+
+
+async def test_http_get_root_respects_token_and_path(chat_adapter):
+    app = create_app(chat_adapter, path="/agent", token="s3cret")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        assert (await c.get("/agent")).status_code == 401
+        auth = {"Authorization": "Bearer s3cret"}
+        ok = await c.get("/agent", headers=auth)
+        assert ok.json()["run"]["path"] == "/agent"
+        page = await c.get("/agent", headers={**auth, "Accept": "text/html"})
+        assert 'href="/agent/info"' in page.text
+
+
+def test_http_banner_names_the_agent_and_url(chat_adapter):
+    from sewana.transports.http import banner
+
+    text = banner(chat_adapter, host="127.0.0.1", port=8000, path="/", token=None)
+    assert "http://127.0.0.1:8000/" in text and chat_adapter.name in text
+    assert "sewana tail http://127.0.0.1:8000/" in text
+    other = banner(chat_adapter, host="0.0.0.0", port=9, path="/agent/", token="x")
+    assert "http://127.0.0.1:9/agent " in other and "token" in other

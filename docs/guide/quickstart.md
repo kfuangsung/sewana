@@ -15,7 +15,9 @@ from sewana import serve
 serve(graph)                           # any supported agent object
 ```
 
-`sewana info my_agent.py:graph` shows what was detected. Add `--token` (or set
+It prints the URL to connect to. That URL is for the app: opening it in a browser only
+shows a short page saying the agent is running. `sewana info my_agent.py:graph` shows
+what was detected. Add `--token` (or set
 `SEWANA_TOKEN`) to require a bearer token.
 
 ## 2. Open the app

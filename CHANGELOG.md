@@ -27,7 +27,8 @@ First release.
 ### Python (`sewana`)
 - `serve(agent)` and `sewana serve` for LangGraph, LangChain, Deep Agents, PydanticAI,
   CrewAI and LlamaIndex. Each uses its framework's official AG-UI adapter. Agents are
-  served over HTTP or stdio.
+  served over HTTP or stdio. Opening the URL in a browser shows what it is, and
+  `sewana serve` prints the URL to connect to at startup.
 - `sewana.testing`: scripted models and the conformance scenarios.
 
 ### Known limits
