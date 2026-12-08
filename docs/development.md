@@ -19,8 +19,10 @@ and `examples/` contains runnable agents.
 
   The headless crates (`sewana-core`, `sewana-transport`, `sewana-store`) and the headless
   binary (`cargo build -p sewana-app --no-default-features`) do not need them. Without
-  sudo, `scripts/linux-gpui-sysroot.sh` unpacks the headers into `target/sysroot`; then
-  `. target/sysroot/env.sh` before building.
+  sudo, run `scripts/linux-gpui-sysroot.sh` once: it unpacks the headers into
+  `target/sysroot`, and `.cargo/config.toml` points pkg-config there, so plain `cargo`
+  commands then work. (Seeing "The system library `fontconfig` ... was not found"? One of
+  these two steps is missing.)
 
 ## Everyday commands
 

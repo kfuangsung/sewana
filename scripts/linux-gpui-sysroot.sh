@@ -3,7 +3,10 @@
 # pkg-config files) and unpack them into target/sysroot. The runtime libraries must
 # already be installed, as they are on any desktop install.
 #
-#   scripts/linux-gpui-sysroot.sh && . target/sysroot/env.sh && cargo build --workspace
+#   scripts/linux-gpui-sysroot.sh && cargo build --workspace
+#
+# .cargo/config.toml points pkg-config at the sysroot, so cargo finds it without any
+# environment setup; target/sysroot/env.sh is there for other tools.
 #
 # With sudo, prefer installing the packages listed in docs/development.md instead.
 set -euo pipefail
@@ -27,6 +30,14 @@ fi
 for pc in "$lib"/pkgconfig/*.pc "$root"/usr/share/pkgconfig/*.pc; do
   [ -f "$pc" ] && sed -i "s#^prefix=/usr\$#prefix=$root/usr#; s#=/usr/include#=$root/usr/include#g; s#=/usr/lib#=$root/usr/lib#g" "$pc"
 done
+# One pkg-config directory (.cargo/config.toml can point at only one): link the
+# arch-independent .pc files next to the others.
+if [ -d "$root/usr/share/pkgconfig" ]; then
+  mkdir -p "$lib/pkgconfig"
+  for pc in "$root"/usr/share/pkgconfig/*.pc; do
+    [ -f "$pc" ] && ln -sf "$pc" "$lib/pkgconfig/$(basename "$pc")"
+  done
+fi
 if [ -d "$lib" ]; then
   for so in "$lib"/*.so; do
     if [ -L "$so" ] && [ ! -e "$so" ]; then

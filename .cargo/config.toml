@@ -1,0 +1,7 @@
+# Linux without sudo: scripts/linux-gpui-sysroot.sh unpacks GPUI's -dev packages into
+# target/sysroot, and this points pkg-config there so plain `cargo build` finds them.
+# Harmless elsewhere: Cargo never overrides a variable already set in the shell, and
+# pkg-config still searches the system directories after this one (missing dirs are
+# skipped), so installed -dev packages and other OSes are unaffected.
+[env]
+PKG_CONFIG_PATH = { value = "target/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig", relative = true }
