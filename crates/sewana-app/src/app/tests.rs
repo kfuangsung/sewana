@@ -106,7 +106,8 @@ fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContex
         })
         .expect("window");
 
-    // GNOME on Wayland: no server decorations, so we draw min/max/close.
+    // GNOME on Wayland: no server decorations, so we draw the bar and min/max/close.
+    // (macOS draws its own traffic lights inside our bar; Windows uses our buttons.)
     cx.simulate_window_decorations_change(
         window,
         gpui_kit::Decorations::Client { tiling: Default::default() },
@@ -115,16 +116,19 @@ fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContex
         window.render_frame(cx);
         assert!(window.try_find("title-bar").is_some(), "title bar drawn");
         for control in ["minimize", "maximize", "close"] {
-            assert!(window.try_find(control).is_some(), "{control} button");
+            let ours = !cfg!(target_os = "macos");
+            assert_eq!(window.try_find(control).is_some(), ours, "{control} button");
         }
     })
     .expect("client");
 
-    // KDE and others draw their own: no second title bar.
+    // Linux desktops that draw their own (KDE): no second title bar. macOS and Windows
+    // always use ours, merged with the system's.
     cx.simulate_window_decorations_change(window, gpui_kit::Decorations::Server);
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("title-bar").is_none(), "no duplicate title bar");
+        let drawn = window.try_find("title-bar").is_some();
+        assert_eq!(drawn, !cfg!(target_os = "linux"), "title bar under server decorations");
     })
     .expect("server");
 }
