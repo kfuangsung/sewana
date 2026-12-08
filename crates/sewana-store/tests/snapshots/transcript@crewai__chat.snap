@@ -1,0 +1,15 @@
+---
+source: crates/sewana-store/tests/golden_replay.rs
+expression: thread.transcript()
+---
+run run-1: succeeded
+  steps: chat
+
+[user msg-2] Hello there!
+[assistant msg-3] Hello! I'm a scripted test agent. How can I help you today?
+
+state: {
+  "context": [],
+  "id": "thread-1",
+  "items": []
+}

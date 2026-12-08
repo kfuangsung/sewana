@@ -1,0 +1,58 @@
+{
+  "name": "subagents",
+  "description": "A Deep Agent writes a todo plan, delegates research to a subagent via the task tool, writes a file, and reports back.",
+  "frameworks": ["deepagents"],
+  "legs": [
+    {
+      "input": {
+        "messages": [{ "id": "user-1", "role": "user", "content": "Research the history of Thai silk and save notes." }]
+      }
+    }
+  ],
+  "script": [
+    {
+      "tool_calls": [
+        {
+          "name": "write_todos",
+          "args": {
+            "todos": [
+              { "content": "Research Thai silk history", "status": "in_progress" },
+              { "content": "Save notes to notes.md", "status": "pending" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "name": "task",
+          "args": { "description": "Find three key facts about the history of Thai silk.", "subagent_type": "general-purpose" }
+        }
+      ]
+    },
+    { "text": "Thai silk weaving dates back over 3,000 years; Jim Thompson revived the industry in the 1950s; Ban Chiang finds show early sericulture." },
+    {
+      "tool_calls": [
+        {
+          "name": "write_file",
+          "args": { "file_path": "/notes.md", "content": "# Thai silk\n\n- 3,000+ years of weaving\n- Revived by Jim Thompson in the 1950s\n- Early sericulture at Ban Chiang\n" }
+        }
+      ]
+    },
+    {
+      "tool_calls": [
+        {
+          "name": "write_todos",
+          "args": {
+            "todos": [
+              { "content": "Research Thai silk history", "status": "completed" },
+              { "content": "Save notes to notes.md", "status": "completed" }
+            ]
+          }
+        }
+      ]
+    },
+    { "text": "I researched Thai silk and saved the notes to /notes.md." }
+  ]
+}

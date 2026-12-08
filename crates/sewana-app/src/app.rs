@@ -1,0 +1,955 @@
+//! The desktop app: threads and agents on the left, the conversation in the middle, the
+//! agent workspace (plan, files, subagents, state, timeline) on the right.
+//!
+//! Data flow: the transport delivers `RunUpdate`s on a channel; a foreground task drains
+//! it in batches, appends each batch to the SQLite log and applies it to the thread model,
+//! which notifies the views once per batch.
+
+use std::{collections::HashMap, rc::Rc, time::Duration};
+
+use gpui_kit::{
+    AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
+    component::{
+        ActiveTheme, IconName, Sizable, StyledExt, Theme, ThemeMode, TitleBar,
+        button::{Button, ButtonVariants},
+        h_flex,
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder,
+    px, size,
+};
+use serde_json::json;
+use sewana_core::{Event, ResumeEntry};
+use sewana_store::{LogEntry, Store, Thread, ThreadSummary};
+use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport, TransportError};
+use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, approval_payload};
+
+use crate::{
+    connections::Connection,
+    launcher::{ConnectForm, ConnectFormEvent},
+    settings::{SavedWindow, Settings, ThemeChoice, data_dir},
+    tail::now_ms,
+};
+
+actions!(
+    sewana,
+    [
+        /// Enter or leave fullscreen (F11; Ctrl+Cmd+F on macOS).
+        ToggleFullscreen
+    ]
+);
+
+/// What the workspace needs from a transport. The app uses [`Transport`]; tests use a
+/// fake whose channels they drive themselves.
+pub trait AgentClient {
+    fn run(&self, endpoint: &AgentEndpoint, input: sewana_core::RunAgentInput) -> RunHandle;
+    /// Ask an agent who it is; `None` when this client cannot.
+    fn info(
+        &self,
+        endpoint: &AgentEndpoint,
+    ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>>;
+    /// Stop agents this client launched (on quit).
+    fn shutdown(&self) {}
+}
+
+impl AgentClient for Transport {
+    fn run(&self, endpoint: &AgentEndpoint, input: sewana_core::RunAgentInput) -> RunHandle {
+        Transport::run(self, endpoint, input)
+    }
+
+    fn info(
+        &self,
+        endpoint: &AgentEndpoint,
+    ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>> {
+        Some(Transport::info(self, endpoint))
+    }
+
+    fn shutdown(&self) {
+        self.shutdown_agents();
+    }
+}
+
+/// A run in flight, and the task draining its updates.
+struct ActiveRun {
+    thread_id: String,
+    handle: Rc<RunHandle>,
+    _task: Task<()>,
+}
+
+pub struct Workspace {
+    settings: Settings,
+    /// Write settings changes to disk (off in tests).
+    persist_settings: bool,
+    store: Option<Store>,
+    client: Rc<dyn AgentClient>,
+    connection: Option<Connection>,
+    agent_info: HashMap<String, AgentInfo>,
+    threads: Vec<ThreadSummary>,
+    /// The thread shown; `None` until the first message of a new chat is sent.
+    thread_id: Option<String>,
+    model: Entity<ThreadModel>,
+    chat: Entity<ChatView>,
+    panel: Entity<SidePanel>,
+    connect_form: Option<(Entity<ConnectForm>, Subscription)>,
+    active: Option<ActiveRun>,
+    /// Answers to the current pending interrupts, sent once all are answered.
+    answers: HashMap<String, bool>,
+    notice: Option<(SharedString, bool)>,
+    /// The notice is "can't reach the agent" from the info check; cleared when it answers.
+    notice_is_reachability: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::load();
+        let (store, store_error) = match open_store() {
+            Ok(store) => (Some(store), None),
+            Err(err) => (None, Some(format!("History is off: {err}"))),
+        };
+        let transport = match Transport::new() {
+            Ok(t) => Rc::new(t),
+            Err(err) => panic!("cannot start the transport runtime: {err}"),
+        };
+        Self::with_parts(settings, store, store_error, transport, true, window, cx)
+    }
+
+    /// Build a workspace from explicit parts (tests use an in-memory store).
+    pub fn with_parts(
+        settings: Settings,
+        store: Option<Store>,
+        store_error: Option<String>,
+        client: Rc<dyn AgentClient>,
+        persist_settings: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
+        let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
+        let panel = cx.new(|cx| SidePanel::new(model.clone(), cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&chat, window, |this, _, event: &ChatEvent, window, cx| {
+                this.on_chat_event(event.clone(), window, cx)
+            }),
+            // GPUI may exit without dropping views: stop launched agents explicitly.
+            cx.on_app_quit(|this, _| {
+                this.client.shutdown();
+                this.save_settings(); // the window size and state, tracked below
+                async {}
+            }),
+            // Track size and maximized state in memory; written once, on quit.
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.settings.window = Some(SavedWindow::from_bounds(window.window_bounds()));
+            }),
+        ];
+        let connection = settings
+            .last_connection
+            .as_deref()
+            .and_then(|id| settings.connection(id))
+            .or(settings.connections.first())
+            .cloned();
+        let mut workspace = Workspace {
+            settings,
+            persist_settings,
+            store,
+            client,
+            connection: None,
+            agent_info: HashMap::new(),
+            threads: Vec::new(),
+            thread_id: None,
+            model,
+            chat,
+            panel,
+            connect_form: None,
+            active: None,
+            answers: HashMap::new(),
+            notice: store_error.map(|e| (e.into(), true)),
+            notice_is_reachability: false,
+            _subscriptions: subscriptions,
+        };
+        apply_theme(workspace.settings.theme, window, cx);
+        workspace.select_connection(connection, cx);
+        workspace
+    }
+
+    pub fn chat(&self) -> &Entity<ChatView> {
+        &self.chat
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(text, _)| text.as_ref())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn model(&self) -> &Entity<ThreadModel> {
+        &self.model
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn current_thread_id(&self) -> Option<&str> {
+        self.thread_id.as_deref()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn threads(&self) -> &[ThreadSummary] {
+        &self.threads
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn is_running(&self) -> bool {
+        self.active.is_some()
+    }
+
+    fn refresh_threads(&mut self) {
+        let connection = self.connection.as_ref().map(|c| c.id.clone());
+        self.threads = match (&self.store, connection) {
+            (Some(store), Some(id)) => store.list_threads(Some(&id)).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+    }
+
+    fn update_header(&mut self, cx: &mut Context<Self>) {
+        let title = self
+            .thread_id
+            .as_ref()
+            .and_then(|id| self.threads.iter().find(|t| &t.id == id))
+            .and_then(|t| t.title.clone())
+            .unwrap_or_else(|| "New chat".into());
+        let subtitle = match &self.connection {
+            Some(c) => match self.agent_info.get(&c.id) {
+                Some(info) if !info.framework.is_empty() => {
+                    format!("{} · {} · {}", c.name, info.framework, c.describe())
+                }
+                _ => format!("{} · {}", c.name, c.describe()),
+            },
+            None => "No agent selected".into(),
+        };
+        let connected = self.connection.is_some();
+        self.chat.update(cx, |chat, cx| {
+            chat.set_header(title, subtitle, cx);
+            chat.set_connected(connected, cx);
+        });
+    }
+
+    pub fn select_connection(&mut self, connection: Option<Connection>, cx: &mut Context<Self>) {
+        if let Some(c) = &connection
+            && self.settings.last_connection.as_deref() != Some(&c.id)
+        {
+            self.settings.last_connection = Some(c.id.clone());
+            self.save_settings();
+        }
+        self.connection = connection;
+        self.refresh_threads();
+        self.new_chat(cx);
+        self.fetch_info(cx);
+    }
+
+    fn fetch_info(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else { return };
+        // Only HTTP agents are asked up front; a launched agent says who it is on first run.
+        if !matches!(connection.kind, crate::connections::ConnectionKind::Http { .. }) {
+            return;
+        }
+        let Some(rx) = self.client.info(&connection.endpoint()) else { return };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let Ok(reply) = rx.recv().await else { return };
+            let _ = this.update(cx, |ws, cx| {
+                let current = ws.connection.as_ref().is_some_and(|c| c.id == connection.id);
+                match reply {
+                    Ok(info) => {
+                        if let Some(info) = info {
+                            ws.agent_info.insert(connection.id.clone(), info);
+                        }
+                        if current && ws.notice_is_reachability {
+                            ws.notice = None;
+                            ws.notice_is_reachability = false;
+                        }
+                    }
+                    // Say so now, not only after the first message fails.
+                    Err(error) if current => {
+                        ws.notice = Some((
+                            format!(
+                                "Can't reach {}: {}. Start the agent, then send.",
+                                connection.name, error
+                            )
+                            .into(),
+                            true,
+                        ));
+                        ws.notice_is_reachability = true;
+                    }
+                    Err(_) => {}
+                }
+                ws.update_header(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.thread_id = None;
+        self.answers.clear();
+        let thread = Thread::new(new_id("thread"));
+        self.model.update(cx, |model, cx| model.replace(thread, cx));
+        self.update_header(cx);
+        cx.notify();
+    }
+
+    pub fn open_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(store) = &self.store else { return };
+        match store.load_thread(id) {
+            Ok(thread) => {
+                self.thread_id = Some(id.to_string());
+                self.answers.clear();
+                self.model.update(cx, |model, cx| model.replace(thread, cx));
+                self.update_header(cx);
+            }
+            Err(err) => self.notify_error(format!("Could not open that chat: {err}"), cx),
+        }
+        cx.notify();
+    }
+
+    fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.active.as_ref().is_some_and(|run| run.thread_id == id) {
+            self.notify_error("Stop the run before deleting this chat.", cx);
+            return;
+        }
+        if let Some(store) = &self.store
+            && let Err(err) = store.delete_thread(id)
+        {
+            self.notify_error(format!("Could not delete: {err}"), cx);
+        }
+        self.refresh_threads();
+        if self.thread_id.as_deref() == Some(id) {
+            self.new_chat(cx);
+        }
+        cx.notify();
+    }
+
+    fn notify_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some((message.into(), true));
+        cx.notify();
+    }
+
+    fn save_settings(&self) {
+        if !self.persist_settings {
+            return;
+        }
+        if let Err(err) = self.settings.save() {
+            tracing::warn!("could not save settings: {err}");
+        }
+    }
+
+    fn on_chat_event(&mut self, event: ChatEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            ChatEvent::Send(text) => self.send(text, cx),
+            ChatEvent::Cancel => {
+                if let Some(run) = &self.active {
+                    run.handle.cancel();
+                }
+            }
+            ChatEvent::Answer { interrupt_id, approved } => {
+                self.answers.insert(interrupt_id, approved);
+                self.maybe_resume(cx);
+            }
+        }
+    }
+
+    /// Persist the thread on its first message; returns its id.
+    fn ensure_thread(&mut self, cx: &mut Context<Self>) -> String {
+        if let Some(id) = &self.thread_id {
+            return id.clone();
+        }
+        let id = self.model.read(cx).thread.id.clone();
+        let connection = self.connection.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+        if let Some(store) = &self.store
+            && let Err(err) = store.create_thread(&id, None, &connection, now_ms())
+        {
+            self.notify_error(format!("This chat will not be saved: {err}"), cx);
+        }
+        self.thread_id = Some(id.clone());
+        id
+    }
+
+    fn persist(&mut self, thread_id: &str, entries: &[(LogEntry, Option<u64>)], cx: &mut Context<Self>) {
+        if let Some(store) = &mut self.store
+            && let Err(err) = store.append(thread_id, entries)
+        {
+            self.notice = Some((format!("Saving failed: {err}").into(), true));
+            cx.notify();
+        }
+    }
+
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.clone() else {
+            return self.notify_error("Add or pick an agent first.", cx);
+        };
+        if self.active.is_some() {
+            return self.notify_error("Wait for the current run to finish, or stop it.", cx);
+        }
+        if !self.agent_info.contains_key(&connection.id) {
+            self.fetch_info(cx); // the agent may have started since we last asked
+        }
+        let thread_id = self.ensure_thread(cx);
+        let message_id = new_id("user");
+        let entry = (LogEntry::User { id: message_id.clone(), text: text.clone() }, Some(now_ms()));
+        self.persist(&thread_id, &[entry], cx);
+        self.model.update(cx, |model, cx| model.add_user_message(message_id, text, cx));
+        // Name the chat after its first message.
+        let first =
+            self.model.read(cx).thread.main_messages().filter(|m| m.role == sewana_store::Role::User).count()
+                == 1;
+        if first && let (Some(store), Some(title)) = (&self.store, self.model.read(cx).thread.derived_title())
+        {
+            let _ = store.rename_thread(&thread_id, &title);
+        }
+        self.refresh_threads();
+        self.update_header(cx);
+        let input = self.model.read(cx).thread.next_input(new_id("run"), Vec::new(), Vec::new());
+        self.start_run(&connection, thread_id, input, cx);
+    }
+
+    fn maybe_resume(&mut self, cx: &mut Context<Self>) {
+        let pending: Vec<String> =
+            self.model.read(cx).thread.pending_interrupts().iter().map(|i| i.id.clone()).collect();
+        if pending.is_empty() || !pending.iter().all(|id| self.answers.contains_key(id)) {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else { return };
+        if self.active.is_some() {
+            return;
+        }
+        let entries: Vec<ResumeEntry> = pending
+            .iter()
+            .map(|id| ResumeEntry::resolved(id.clone(), approval_payload(self.answers[id])))
+            .collect();
+        self.answers.clear();
+        let thread_id = self.ensure_thread(cx);
+        let input = self.model.read(cx).thread.resume_input(new_id("run"), entries);
+        self.start_run(&connection, thread_id, input, cx);
+    }
+
+    fn start_run(
+        &mut self,
+        connection: &Connection,
+        thread_id: String,
+        input: sewana_core::RunAgentInput,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        self.notice_is_reachability = false;
+        let handle = Rc::new(self.client.run(&connection.endpoint(), input));
+        let updates = handle.updates.clone();
+        let run_id = handle.run_id.clone();
+        let task_thread = thread_id.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            loop {
+                let Ok(first) = updates.recv().await else { break };
+                let mut batch = vec![first];
+                while batch.len() < 512 {
+                    match updates.try_recv() {
+                        Ok(update) => batch.push(update),
+                        Err(_) => break,
+                    }
+                }
+                let finished = batch.iter().any(|u| matches!(u, RunUpdate::Done | RunUpdate::Failed(_)));
+                let alive = this.update(cx, |ws, cx| ws.on_updates(&task_thread, &run_id, batch, cx)).is_ok();
+                if finished || !alive {
+                    break;
+                }
+                // Let a frame through between bursts so streaming stays smooth.
+                cx.background_executor().timer(Duration::from_millis(4)).await;
+            }
+            let _ = this.update(cx, |ws, cx| {
+                ws.active = None;
+                ws.refresh_threads();
+                cx.notify();
+            });
+        });
+        self.active = Some(ActiveRun { thread_id, handle, _task: task });
+        cx.notify();
+    }
+
+    fn on_updates(&mut self, thread_id: &str, run_id: &str, batch: Vec<RunUpdate>, cx: &mut Context<Self>) {
+        let mut events: Vec<(Event, Option<u64>)> = Vec::new();
+        for update in batch {
+            match update {
+                RunUpdate::Event(event) => events.push((event, Some(now_ms()))),
+                RunUpdate::Warning(warning) => {
+                    self.notice = Some((format!("{warning}").into(), false));
+                }
+                RunUpdate::Failed(error) => {
+                    // Close the run in the thread so it does not look like it is still going.
+                    let (message, code) = match &error {
+                        TransportError::Cancelled => ("run cancelled".to_string(), "cancelled"),
+                        other => (other.to_string(), "transport_error"),
+                    };
+                    if !matches!(error, TransportError::Cancelled) {
+                        self.notice = Some((capitalize(&error.to_string()).into(), true));
+                        self.notice_is_reachability = false;
+                    }
+                    let open =
+                        self.thread_is_running(thread_id, cx) || !events.iter().any(|(e, _)| e.is_terminal());
+                    if open {
+                        let synthetic =
+                            json!({"type": "RUN_ERROR", "message": message, "code": code, "runId": run_id})
+                                .to_string();
+                        if let Ok(event) = Event::from_json(&synthetic) {
+                            events.push((event, Some(now_ms())));
+                        }
+                    }
+                }
+                RunUpdate::Done => {}
+            }
+        }
+        if events.is_empty() {
+            cx.notify();
+            return;
+        }
+        let entries: Vec<(LogEntry, Option<u64>)> =
+            events.iter().map(|(event, at)| (LogEntry::Event { event: event.clone() }, *at)).collect();
+        self.persist(thread_id, &entries, cx);
+        if self.thread_id.as_deref() == Some(thread_id) {
+            self.model.update(cx, |model, cx| model.apply_batch(&events, cx));
+            // A stdio agent introduces itself with its ready event.
+            for (event, _) in &events {
+                if let Event::Custom(custom) = event
+                    && custom.name == "sewana.ready"
+                    && let (Some(connection), Ok(info)) =
+                        (&self.connection, serde_json::from_value::<AgentInfo>(custom.value.clone()))
+                {
+                    self.agent_info.insert(connection.id.clone(), info);
+                    self.update_header(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn thread_is_running(&self, thread_id: &str, cx: &App) -> bool {
+        self.thread_id.as_deref() == Some(thread_id) && self.model.read(cx).thread.is_running()
+    }
+
+    fn open_connect_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = cx.new(|cx| ConnectForm::new(window, cx));
+        let sub = cx.subscribe(&form, |this, _, event: &ConnectFormEvent, cx| match event {
+            ConnectFormEvent::Save(connection) => {
+                let connection = connection.clone();
+                this.settings.connections.retain(|c| c.id != connection.id);
+                this.settings.connections.push(connection.clone());
+                this.save_settings();
+                this.connect_form = None;
+                this.select_connection(Some(connection), cx);
+            }
+            ConnectFormEvent::Cancel => {
+                this.connect_form = None;
+                cx.notify();
+            }
+        });
+        self.connect_form = Some((form, sub));
+        cx.notify();
+    }
+
+    /// Select the HTTP agent at `url`, saving it if it is new.
+    /// Save `connection` (replacing one with the same id) and switch to it.
+    pub fn add_connection(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        match self.settings.connections.iter_mut().find(|c| c.id == connection.id) {
+            Some(existing) => *existing = connection.clone(),
+            None => self.settings.connections.push(connection.clone()),
+        }
+        self.save_settings();
+        self.select_connection(Some(connection), cx);
+    }
+
+    pub fn connect_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        let connection = match self.settings.connections.iter().find(|c| c.id == url) {
+            Some(existing) => existing.clone(),
+            None => {
+                let connection = Connection::http(url, url);
+                self.settings.connections.push(connection.clone());
+                self.save_settings();
+                connection
+            }
+        };
+        self.select_connection(Some(connection), cx);
+    }
+
+    fn remove_connection(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.settings.connections.retain(|c| c.id != id);
+        if self.settings.last_connection.as_deref() == Some(id) {
+            self.settings.last_connection = None;
+        }
+        self.save_settings();
+        if self.connection.as_ref().is_some_and(|c| c.id == id) {
+            let next = self.settings.connections.first().cloned();
+            self.select_connection(next, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let selected = self.connection.as_ref().map(|c| c.id.clone());
+        let current = self.thread_id.clone();
+        let item = |id: SharedString, selected: bool| {
+            h_flex()
+                .id(id)
+                .group("item")
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .when(selected, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+                .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
+        };
+        let connections = self.settings.connections.clone();
+        v_flex()
+            .w(px(264.))
+            .h_full()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                h_flex()
+                    .h(px(44.))
+                    .px_3()
+                    .justify_between()
+                    .child(div().text_sm().font_semibold().child("Sewana"))
+                    .child(
+                        Button::new("new-chat")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .label("New chat")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.new_chat(cx);
+                                ChatView::focus_composer(&this.chat, window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .px_2()
+                    .gap_0p5()
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .pt_2()
+                            .pb_1()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("AGENTS")
+                            .child(
+                                Button::new("add-agent")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Plus)
+                                    .tooltip("Add an agent")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.open_connect_form(window, cx)
+                                    })),
+                            ),
+                    )
+                    .children(connections.into_iter().map(|c| {
+                        let is_selected = selected.as_deref() == Some(c.id.as_str());
+                        let pick = c.clone();
+                        let remove_id = c.id.clone();
+                        let icon = match c.kind {
+                            crate::connections::ConnectionKind::Http { .. } => IconName::Globe,
+                            crate::connections::ConnectionKind::Launch { .. } => IconName::SquareTerminal,
+                        };
+                        item(SharedString::from(format!("agent-{}", c.id)), is_selected)
+                            .child(icon)
+                            .child(div().flex_1().truncate().child(SharedString::from(c.name.clone())))
+                            .child(
+                                div().invisible().group_hover("item", |s| s.visible()).child(
+                                    Button::new(SharedString::from(format!("remove-agent-{}", c.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Close)
+                                        .tooltip("Remove")
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.remove_connection(&remove_id, cx)
+                                        })),
+                                ),
+                            )
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.select_connection(Some(pick.clone()), cx);
+                            }))
+                    })),
+            )
+            .child(div().px_4().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child("CHATS"))
+            .child(
+                div().id("thread-list").flex_1().min_h_0().px_2().overflow_y_scrollbar().child(
+                    v_flex()
+                        .gap_0p5()
+                        .when(self.threads.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("No chats yet."),
+                            )
+                        })
+                        .children(self.threads.clone().into_iter().map(|t| {
+                            let open_id = t.id.clone();
+                            let delete_id = t.id.clone();
+                            let running = self.active.as_ref().is_some_and(|r| r.thread_id == t.id);
+                            item(
+                                SharedString::from(format!("thread-{}", t.id)),
+                                current.as_deref() == Some(t.id.as_str()),
+                            )
+                            .child(div().flex_1().truncate().child(SharedString::from(
+                                t.title.clone().unwrap_or_else(|| "Untitled".into()),
+                            )))
+                            .when(running, |el| {
+                                el.child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                            })
+                            .child(
+                                div().invisible().group_hover("item", |s| s.visible()).child(
+                                    Button::new(SharedString::from(format!("delete-{}", t.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Delete)
+                                        .tooltip("Delete chat")
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_thread(&delete_id, cx)
+                                        })),
+                                ),
+                            )
+                            .on_click(
+                                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.open_thread(&open_id, cx)
+                                }),
+                            )
+                        })),
+                ),
+            )
+            .child(
+                h_flex().p_2().border_t_1().border_color(theme.sidebar_border).child(
+                    Button::new("theme")
+                        .xsmall()
+                        .ghost()
+                        .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
+                        .tooltip("Toggle light/dark")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.settings.theme = if cx.theme().mode.is_dark() {
+                                ThemeChoice::Light
+                            } else {
+                                ThemeChoice::Dark
+                            };
+                            this.save_settings();
+                            apply_theme(this.settings.theme, window, cx);
+                            cx.notify();
+                        })),
+                ),
+            )
+    }
+}
+
+fn apply_theme(choice: ThemeChoice, window: &mut Window, cx: &mut gpui_kit::App) {
+    match choice {
+        ThemeChoice::System => Theme::sync_system_appearance(Some(window), cx),
+        ThemeChoice::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        ThemeChoice::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
+}
+
+type App = gpui_kit::App;
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let show_panel = self.settings.show_side_panels && !self.panel.read(cx).is_empty(cx);
+        let notice = self.notice.clone().map(|(text, is_error)| {
+            h_flex()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .text_sm()
+                .bg(if is_error { theme.danger.opacity(0.12) } else { theme.warning.opacity(0.12) })
+                .child(IconName::TriangleAlert)
+                .child(div().flex_1().child(text))
+                .child(Button::new("dismiss-notice").xsmall().ghost().icon(IconName::Close).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.notice = None;
+                        cx.notify();
+                    }),
+                ))
+        });
+        let overlay = self.connect_form.as_ref().map(|(form, _)| {
+            div()
+                .id("connect-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.overlay)
+                .child(form.clone())
+        });
+        let title_bar = draws_title_bar(window).then(|| {
+            TitleBar::new()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(self.window_title(cx)))
+        });
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.render_sidebar(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .children(notice)
+                    .child(div().flex_1().min_h_0().child(self.chat.clone())),
+            )
+            .when(show_panel, |el| {
+                el.child(div().w(px(360.)).h_full().flex_shrink_0().child(self.panel.clone()))
+            });
+        v_flex()
+            .id("workspace")
+            .key_context("Workspace")
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
+            .size_full()
+            .relative()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .children(title_bar)
+            .child(body)
+            .children(overlay)
+    }
+}
+
+impl Workspace {
+    /// "Sewana", or "<chat title> · Sewana" once the chat has one.
+    fn window_title(&self, _cx: &App) -> SharedString {
+        let title = self
+            .thread_id
+            .as_ref()
+            .and_then(|id| self.threads.iter().find(|t| &t.id == id))
+            .and_then(|t| t.title.clone());
+        match title {
+            Some(title) => format!("{title} · Sewana").into(),
+            None => "Sewana".into(),
+        }
+    }
+}
+
+/// Draw our own title bar (minimize, maximize, close, drag to move, double click to
+/// maximize) unless the desktop draws one: on Linux that is server-side decorations
+/// (e.g. KDE); GNOME leaves it to the app. macOS and Windows always use ours, merged
+/// with the system controls.
+fn draws_title_bar(window: &Window) -> bool {
+    !cfg!(target_os = "linux") || matches!(window.window_decorations(), Decorations::Client { .. })
+}
+
+fn open_store() -> Result<Store, String> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Store::open(dir.join("threads.sqlite3")).map_err(|e| e.to_string())
+}
+
+fn new_id(prefix: &str) -> String {
+    format!("{prefix}-{}", uuid::Uuid::new_v4())
+}
+
+/// `sewana open` options.
+#[derive(Debug, Default, Clone, clap::Args)]
+#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch"]))]
+pub struct OpenArgs {
+    /// Connect to the agent at this URL (added to your agents if new).
+    #[arg(long)]
+    pub connect: Option<String>,
+    /// Have the app start this agent, e.g. `examples/langgraph_chat/agent.py:graph`, so no
+    /// separate `sewana serve` is needed. It stops when the app quits.
+    #[arg(long, value_name = "FILE.py:NAME|MODULE:NAME")]
+    pub launch: Option<String>,
+    /// The agent's uv project (default: the nearest folder above the file with a pyproject.toml).
+    #[arg(long, requires = "launch")]
+    pub project: Option<std::path::PathBuf>,
+    /// Send this message as soon as the window opens (handy for demos and scripted checks).
+    #[arg(long, requires = "agent")]
+    pub send: Option<String>,
+}
+
+pub fn run(args: OpenArgs) -> anyhow::Result<()> {
+    // Resolve --launch before any window opens, so a typo fails here with a clear message.
+    let launch = match &args.launch {
+        Some(target) => {
+            let cwd = std::env::current_dir()?;
+            let (target, project) = crate::connections::resolve_launch(target, args.project.clone(), &cwd)
+                .map_err(|e| anyhow::anyhow!("--launch {e}"))?;
+            Some(Connection::launch(target, project, None))
+        }
+        None => None,
+    };
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("f11", ToggleFullscreen, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+        ]);
+        let saved = crate::settings::Settings::load().window;
+        let (width, height) = saved.map(|w| w.size()).unwrap_or((1280., 820.));
+        let centered = Bounds::centered(None, size(px(width), px(height)), cx);
+        let base = TitleBar::window_options();
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions { title: Some("Sewana".into()), ..TitleBar::title_bar_options() }),
+            window_bounds: Some(if saved.is_some_and(|w| w.maximized) {
+                gpui_kit::WindowBounds::Maximized(centered)
+            } else {
+                gpui_kit::WindowBounds::Windowed(centered)
+            }),
+            window_min_size: Some(size(px(SavedWindow::MIN.0), px(SavedWindow::MIN.1))),
+            app_id: Some("dev.sewana.Sewana".into()),
+            ..base
+        };
+        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+            let workspace = cx.new(|cx| {
+                let mut workspace = Workspace::new(window, cx);
+                if let Some(url) = &args.connect {
+                    workspace.connect_url(url, cx);
+                }
+                if let Some(connection) = &launch {
+                    workspace.add_connection(connection.clone(), cx);
+                }
+                if let Some(text) = &args.send {
+                    workspace.send(text.clone(), cx);
+                }
+                workspace
+            });
+            let chat = workspace.read(cx).chat().clone();
+            ChatView::focus_composer(&chat, window, cx);
+            workspace
+        });
+        if let Err(err) = opened {
+            eprintln!("sewana: could not open a window: {err}");
+            cx.quit();
+        }
+    });
+    Ok(())
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

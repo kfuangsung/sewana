@@ -1,0 +1,11 @@
+---
+source: crates/sewana-store/tests/golden_replay.rs
+expression: thread.transcript()
+---
+run run-1: succeeded
+
+[user user-1] What's the weather in Bangkok?
+[assistant msg-1]
+  tool call-1 get_weather({"city":"Bangkok"}): completed
+[tool msg-2 -> call-1] Sunny, 32°C, light breeze in Bangkok
+[assistant msg-3] It's sunny and 32°C in Bangkok right now.

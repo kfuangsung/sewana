@@ -1,0 +1,25 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"stepName": "model", "type": "STEP_STARTED"}
+{"parentMessageId": "msg-1", "toolCallId": "call-1", "toolCallName": "add_item", "type": "TOOL_CALL_START"}
+{"delta": "{\"item\":", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"delta": " \"milk\"}", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"toolCallId": "call-1", "type": "TOOL_CALL_END"}
+{"stepName": "model", "type": "STEP_FINISHED"}
+{"stepName": "tools", "type": "STEP_STARTED"}
+{"content": "Added milk.", "messageId": "msg-2", "role": "tool", "toolCallId": "call-1", "type": "TOOL_CALL_RESULT"}
+{"stepName": "tools", "type": "STEP_FINISHED"}
+{"stepName": "model", "type": "STEP_STARTED"}
+{"messageId": "msg-3", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "Done: ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "your ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "list ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "now ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "has ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "eggs ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "and ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "milk.", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-3", "type": "TEXT_MESSAGE_END"}
+{"stepName": "model", "type": "STEP_FINISHED"}
+{"snapshot": {"items": ["eggs", "milk"], "messages": [{"additional_kwargs": {}, "content": "Add milk to my shopping list.", "id": "msg-4", "response_metadata": {}, "type": "human"}, {"additional_kwargs": {}, "content": "", "id": "msg-1", "invalid_tool_calls": [], "name": "langgraph-state", "response_metadata": {}, "tool_calls": [{"args": {"item": "milk"}, "id": "call-1", "name": "add_item", "type": "tool_call"}], "type": "ai"}, {"additional_kwargs": {}, "content": "Added milk.", "id": "msg-2", "name": "add_item", "response_metadata": {}, "status": "success", "tool_call_id": "call-1", "type": "tool"}, {"additional_kwargs": {}, "content": "Done: your list now has eggs and milk.", "id": "msg-3", "invalid_tool_calls": [], "name": "langgraph-state", "response_metadata": {}, "tool_calls": [], "type": "ai"}]}, "type": "STATE_SNAPSHOT"}
+{"messages": [{"content": "Add milk to my shopping list.", "id": "msg-4", "role": "user"}, {"content": "", "id": "msg-1", "name": "langgraph-state", "role": "assistant", "toolCalls": [{"function": {"arguments": "{\"item\": \"milk\"}", "name": "add_item"}, "id": "call-1", "type": "function"}]}, {"content": "Added milk.", "id": "msg-2", "role": "tool", "toolCallId": "call-1"}, {"content": "Done: your list now has eggs and milk.", "id": "msg-3", "name": "langgraph-state", "role": "assistant"}], "type": "MESSAGES_SNAPSHOT"}
+{"runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes are listed here. The Rust crates and the Python package share
+version numbers.
+
+## 0.1.0 (unreleased)
+
+First release.
+
+### App (`sewana`)
+- Chat with streaming markdown (tables, highlighted code) in a virtualized list that
+  stays at about 1 ms per frame through a 10,000-token answer.
+- Tool call cards, with **Approve / Reject** for interrupts. A run resumes once every
+  pending question is answered.
+- Agent workspace: Plan, Files, Agents (subagents), State and Timeline panels.
+- Agents over HTTP + SSE (optional bearer token), or launched locally over stdio and
+  stopped on quit.
+- Conversations are stored in SQLite. Light and dark themes.
+- A title bar with minimize, maximize and close where the desktop does not draw one
+  (GNOME on Wayland); F11 fullscreen; the window reopens at its last size and state.
+- `sewana open --launch agent.py:graph` starts the agent and the app in one command.
+- An agent that cannot be reached is reported when you connect, with the cause
+  ("nothing is listening at URL; is the agent running?").
+- `sewana tail` prints an agent's live AG-UI stream and needs no GUI.
+
+### Crates
+- `sewana-core`: AG-UI 1.0 types and JSON Patch state deltas.
+- `sewana-transport`: HTTP/SSE and stdio clients.
+- `sewana-store`: event reducer, capability detection, persistence.
+- `sewana-ui`: the GPUI components.
+
+### Python (`sewana`)
+- `serve(agent)` and `sewana serve` for LangGraph, LangChain, Deep Agents, PydanticAI,
+  CrewAI and LlamaIndex. Each uses its framework's official AG-UI adapter. Agents are
+  served over HTTP or stdio. Opening the URL in a browser shows what it is, and
+  `sewana serve` prints the URL to connect to at startup.
+- `sewana.testing`: scripted models and the conformance scenarios.
+
+### Known limits
+- CrewAI `@human_feedback` and LlamaIndex interrupts are not wired yet.
+- CrewAI and LlamaIndex need Python 3.11 to 3.13.

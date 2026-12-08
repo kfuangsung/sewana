@@ -1,0 +1,45 @@
+{
+  "name": "interrupt",
+  "description": "Human in the loop: a destructive tool (delete_file) needs approval. Leg 1 ends interrupted; leg 2 resumes with the user's approval.",
+  "frameworks": [
+    "langgraph",
+    "pydantic_ai"
+  ],
+  "legs": [
+    {
+      "input": {
+        "messages": [
+          {
+            "id": "user-1",
+            "role": "user",
+            "content": "Delete report.txt please."
+          }
+        ]
+      }
+    },
+    {
+      "resume": {
+        "status": "resolved",
+        "payload": {
+          "approved": true
+        }
+      }
+    }
+  ],
+  "script": [
+    {
+      "tool_calls": [
+        {
+          "name": "delete_file",
+          "args": {
+            "path": "report.txt"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Deleted report.txt."
+    }
+  ],
+  "notes": "CrewAI pauses through @human_feedback with flow persistence (Flow.from_pending) and LlamaIndex's AGUIChatWorkflow has no interrupt support; both are left out until their integrations can be driven offline."
+}

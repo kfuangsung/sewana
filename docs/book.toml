@@ -1,0 +1,13 @@
+[book]
+title = "Sewana"
+description = "A native desktop UI for AI agents that speak AG-UI."
+authors = ["Kachain Fuangsung"]
+language = "en"
+src = "guide"
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+git-repository-url = "https://github.com/kfuangsung/sewana"
+edit-url-template = "https://github.com/kfuangsung/sewana/edit/main/docs/{path}"

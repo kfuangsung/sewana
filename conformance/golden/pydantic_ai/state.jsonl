@@ -1,0 +1,20 @@
+{"protocolVersion": "1.0", "runId": "run-1", "threadId": "thread-1", "type": "RUN_STARTED"}
+{"messageId": "msg-1", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"messageId": "msg-1", "type": "TEXT_MESSAGE_END"}
+{"parentMessageId": "msg-1", "toolCallId": "call-1", "toolCallName": "add_item", "type": "TOOL_CALL_START"}
+{"delta": "{\"item\":", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"delta": " \"milk\"}", "toolCallId": "call-1", "type": "TOOL_CALL_ARGS"}
+{"toolCallId": "call-1", "type": "TOOL_CALL_END"}
+{"content": "Added milk.", "messageId": "msg-2", "role": "tool", "toolCallId": "call-1", "type": "TOOL_CALL_RESULT"}
+{"snapshot": {"items": ["eggs", "milk"]}, "type": "STATE_SNAPSHOT"}
+{"messageId": "msg-3", "role": "assistant", "type": "TEXT_MESSAGE_START"}
+{"delta": "Done: ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "your ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "list ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "now ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "has ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "eggs ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "and ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"delta": "milk.", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
+{"messageId": "msg-3", "type": "TEXT_MESSAGE_END"}
+{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}

@@ -1,0 +1,43 @@
+---
+source: crates/sewana-store/tests/golden_replay.rs
+expression: thread.transcript()
+---
+run run-1: succeeded
+  steps: PatchToolCallsMiddleware.before_agent > model > TodoListMiddleware.after_model > tools > model > TodoListMiddleware.after_model > tools > PatchToolCallsMiddleware.before_agent@sub-1 > model@sub-1 > model > TodoListMiddleware.after_model > tools > model > TodoListMiddleware.after_model > tools > model > TodoListMiddleware.after_model > _ParentNotifierMiddleware.after_agent
+
+[user msg-4] Research the history of Thai silk and save notes.
+[assistant msg-1]
+  tool call-1 write_todos({"todos":[{"content":"Research Thai silk history","status":"in_progress"},{"content":"Save notes to notes.md","status":"pending"}]}): completed
+[tool msg-2 -> call-1] Updated todo list to [{'content': 'Research Thai silk history', 'status': 'in_progress'}, {'content': 'Save notes to notes.md', 'status': 'pending'}]
+[assistant msg-3]
+  tool call-2 task({"description":"Find three key facts about the history of Thai silk.","subagent_type":"general-purpose"}): completed spawned sub-1
+[tool msg-6 -> call-2] Thai silk weaving dates back over 3,000 years; Jim Thompson revived the industry in the 1950s; Ban Chiang finds show early sericulture.
+[assistant msg-7]
+  tool call-3 write_file({"file_path":"/notes.md","content":"# Thai silk\n\n- 3,000+ years of weaving\n- Revived by Jim Thompson in the 1950s\n- Early sericulture at Ban Chiang\n"}): completed
+[tool msg-8 -> call-3] Updated file /notes.md
+[assistant msg-9]
+  tool call-4 write_todos({"todos":[{"content":"Research Thai silk history","status":"completed"},{"content":"Save notes to notes.md","status":"completed"}]}): completed
+[tool msg-10 -> call-4] Updated todo list to [{'content': 'Research Thai silk history', 'status': 'completed'}, {'content': 'Save notes to notes.md', 'status': 'completed'}]
+[assistant msg-11] I researched Thai silk and saved the notes to /notes.md.
+
+subagent sub-1 general-purpose via call-2: succeeded
+  [assistant@sub-1 msg-5] Thai silk weaving dates back over 3,000 years; Jim Thompson revived the industry in the 1950s; Ban Chiang finds show early sericulture.
+
+state: {
+  "files": {
+    "/notes.md": {
+      "content": "# Thai silk\n\n- 3,000+ years of weaving\n- Revived by Jim Thompson in the 1950s\n- Early sericulture at Ban Chiang\n",
+      "encoding": "utf-8"
+    }
+  },
+  "todos": [
+    {
+      "content": "Research Thai silk history",
+      "status": "completed"
+    },
+    {
+      "content": "Save notes to notes.md",
+      "status": "completed"
+    }
+  ]
+}

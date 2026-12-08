@@ -1,0 +1,42 @@
+[package]
+name = "sewana-app"
+description = "Sewana: a native desktop client for AI agents that speak AG-UI."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+
+[[bin]]
+name = "sewana"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+# The desktop UI. Without it the binary still offers the headless commands (`sewana tail`).
+gui = ["dep:sewana-ui", "dep:gpui-kit"]
+
+[dependencies]
+sewana-core.workspace = true
+sewana-transport.workspace = true
+sewana-store.workspace = true
+sewana-ui = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

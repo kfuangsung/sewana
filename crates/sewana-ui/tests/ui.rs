@@ -1,0 +1,173 @@
+//! Headless UI tests: real views in an invisible test window, driven by clicks and keys.
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, test::TestWindowExt};
+use sewana_core::Event;
+use sewana_store::Thread;
+use sewana_ui::{ChatEvent, ChatView, PanelTab, Row, SidePanel, ThreadModel, ToolRenderers};
+
+fn golden(framework: &str, scenario: &str) -> Vec<Event> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/golden")
+        .join(framework)
+        .join(format!("{scenario}.jsonl"));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Event::from_json(l).expect("golden event"))
+        .collect()
+}
+
+/// The events of the first run only (multi-leg goldens hold several).
+fn first_leg(events: Vec<Event>) -> Vec<Event> {
+    let end = events.iter().position(Event::is_terminal).map_or(events.len(), |i| i + 1);
+    events.into_iter().take(end).collect()
+}
+
+struct Harness {
+    window: AnyWindowHandle,
+    chat: Entity<ChatView>,
+    model: Entity<ThreadModel>,
+    events: Rc<RefCell<Vec<ChatEvent>>>,
+}
+
+fn open(cx: &mut TestAppContext, user_text: &str) -> Harness {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let mut thread = Thread::new("thread-1");
+    if !user_text.is_empty() {
+        thread.add_user_message("user-1", user_text);
+    }
+    let model = cx.new(|_| ThreadModel::new(thread));
+    let m = model.clone();
+    let (window, chat) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| ChatView::new(m, ToolRenderers::with_defaults(), window, cx))
+            })
+        })
+        .expect("window");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|cx| {
+        cx.subscribe(&chat, move |_, event: &ChatEvent, _| sink.borrow_mut().push(event.clone())).detach();
+    });
+    Harness { window, chat, model, events }
+}
+
+fn feed(cx: &mut TestAppContext, h: &Harness, events: &[Event]) {
+    let batch: Vec<_> = events.iter().map(|e| (e.clone(), Some(1_000))).collect();
+    h.model.update(cx, |model, cx| model.apply_batch(&batch, cx));
+    cx.run_until_parked();
+    cx.update_window(h.window, |_, window, cx| window.render_frame(cx)).expect("frame");
+}
+
+#[gpui_kit::test]
+fn streams_a_tool_call_conversation_into_rows(cx: &mut TestAppContext) {
+    let h = open(cx, "What's the weather in Bangkok?");
+    let events = golden("langgraph", "tool_call");
+    // Feed in small batches, the way a live stream arrives.
+    for chunk in events.chunks(3) {
+        feed(cx, &h, chunk);
+    }
+    let rows = h.chat.read_with(cx, |chat, _| chat.rows().to_vec());
+    // The agent's messages snapshot is authoritative, ids included.
+    let first_is_user = h.model.read_with(cx, |m, _| match rows.first() {
+        Some(Row::Message(id)) => {
+            m.thread.message(id).is_some_and(|msg| msg.role == sewana_store::Role::User)
+        }
+        _ => false,
+    });
+    assert!(first_is_user, "{rows:?}");
+    assert!(rows.iter().any(|r| matches!(r, Row::ToolCall(_))), "{rows:?}");
+    assert!(!rows.contains(&Row::Working), "run finished: {rows:?}");
+    let model_running = h.model.read_with(cx, |m, _| m.thread.is_running());
+    assert!(!model_running);
+}
+
+#[gpui_kit::test]
+fn approving_an_interrupt_emits_an_answer(cx: &mut TestAppContext) {
+    let h = open(cx, "Delete report.txt please.");
+    feed(cx, &h, &first_leg(golden("langgraph", "interrupt")));
+    let (call_id, interrupt_id) = h.model.read_with(cx, |m, _| {
+        let interrupt = m.thread.pending_interrupts().first().cloned().expect("pending interrupt");
+        let call = m.thread.tool_calls.iter().find(|c| c.name == "delete_file").expect("call").id.clone();
+        (call, interrupt.id)
+    });
+    cx.update_window(h.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(format!("reject-{call_id}")).is_some(), "reject button shown");
+        window.click(format!("approve-{call_id}"), cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    assert_eq!(*h.events.borrow(), vec![ChatEvent::Answer { interrupt_id, approved: true }]);
+    // A second click does nothing: the answer is already given.
+    cx.update_window(h.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("approve-{call_id}"), cx);
+    })
+    .expect("click");
+    assert_eq!(h.events.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+fn typing_and_enter_sends_and_clears(cx: &mut TestAppContext) {
+    let h = open(cx, "");
+    let chat = h.chat.clone();
+    cx.update_window(h.window, |_, window, cx| {
+        window.render_frame(cx);
+        ChatView::focus_composer(&chat, window, cx);
+        window.render_frame(cx);
+        window.input("hello agent", cx);
+        window.press("enter", cx);
+    })
+    .expect("type");
+    cx.run_until_parked();
+    assert_eq!(*h.events.borrow(), vec![ChatEvent::Send("hello agent".into())]);
+    // Sending is refused while a run is going.
+    feed(
+        cx,
+        &h,
+        &[Event::from_json(r#"{"type":"RUN_STARTED","threadId":"thread-1","runId":"r"}"#).expect("event")],
+    );
+    cx.update_window(h.window, |_, window, cx| {
+        window.input("again", cx);
+        window.press("enter", cx);
+    })
+    .expect("type");
+    cx.run_until_parked();
+    assert_eq!(h.events.borrow().len(), 1);
+}
+
+#[gpui_kit::test]
+fn deep_agent_run_fills_the_workspace_panels(cx: &mut TestAppContext) {
+    let h = open(cx, "Research Thai silk and save notes.");
+    let model = h.model.clone();
+    let panel = cx.new(|cx| SidePanel::new(model, cx));
+    feed(cx, &h, &golden("deepagents", "subagents"));
+    let tabs = panel.read_with(cx, |panel, cx| panel.available(cx));
+    assert_eq!(tabs, vec![PanelTab::Plan, PanelTab::Files, PanelTab::Agents, PanelTab::Timeline]);
+    let rows = h.chat.read_with(cx, |chat, _| chat.rows().to_vec());
+    assert!(rows.iter().any(|r| matches!(r, Row::Subagent(_))), "subagent block: {rows:?}");
+}
+
+#[gpui_kit::test]
+fn a_failed_run_shows_a_notice(cx: &mut TestAppContext) {
+    let h = open(cx, "hi");
+    feed(
+        cx,
+        &h,
+        &[
+            Event::from_json(r#"{"type":"RUN_STARTED","threadId":"thread-1","runId":"r1"}"#).expect("event"),
+            Event::from_json(r#"{"type":"RUN_ERROR","message":"model overloaded","code":"529"}"#)
+                .expect("event"),
+        ],
+    );
+    let rows = h.chat.read_with(cx, |chat, _| chat.rows().to_vec());
+    assert_eq!(rows, vec![Row::Message("user-1".into()), Row::RunNotice("r1".into())]);
+}

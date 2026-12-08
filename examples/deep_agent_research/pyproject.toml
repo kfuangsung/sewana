@@ -1,0 +1,11 @@
+[project]
+name = "sewana-example-deep-agent-research"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["sewana[deepagents]"]
+
+[tool.uv.sources]
+sewana = { path = "../../python/sewana", editable = true }
+
+[tool.uv]
+package = false

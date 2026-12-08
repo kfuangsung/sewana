@@ -1,0 +1,28 @@
+name: conformance
+
+# Both halves against the same golden streams: Python must still produce them,
+# Rust must still consume them.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  goldens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          # CrewAI and LlamaIndex do not support 3.14 yet; their extras skip it.
+          python-version: "3.13"
+      - run: uv sync --project python/sewana --all-extras
+      - name: Python adapters reproduce the goldens
+        run: uv run --project python/sewana python scripts/record_golden.py --check
+      - uses: Swatinem/rust-cache@v2
+      - name: Rust client consumes the goldens
+        run: cargo test -p sewana-core -p sewana-store
+      - name: Capability matrix is current
+        run: |
+          cargo run -q -p sewana-store --example capability_matrix > /tmp/capabilities.md
+          diff -u docs/capabilities.md /tmp/capabilities.md

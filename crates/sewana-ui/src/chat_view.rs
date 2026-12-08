@@ -1,0 +1,753 @@
+//! The conversation: a virtualized message list, tool call cards with approvals, and the
+//! composer.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui_kit::{
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Window,
+    component::{
+        ActiveTheme, Disableable, IconName, Sizable, StyledExt,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{InputEvent, Textarea, TextareaState},
+        message_scroller::{MessageScroller, MessageScrollerState},
+        spinner::Spinner,
+        tag::Tag,
+        text::{TextView, TextViewState},
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder,
+    px,
+};
+use serde_json::{Value, json};
+use sewana_core::Interrupt;
+use sewana_store::{
+    Change, ChatMessage, Role, RunStatus, SubagentStatus, Thread, ToolCallState, ToolCallStatus,
+};
+
+use crate::{
+    markdown::{args_summary, fenced, json_block},
+    model::{PART_BYTES, Row, RowLayout, ThreadChanged, ThreadModel, split_markdown},
+    panels::subagent_status_label,
+    renderers::ToolRenderers,
+};
+
+/// What the user asked for; the app turns these into runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatEvent {
+    Send(String),
+    Cancel,
+    /// Answer one pending interrupt.
+    Answer {
+        interrupt_id: String,
+        approved: bool,
+    },
+}
+
+pub struct ChatView {
+    model: Entity<ThreadModel>,
+    layout: RowLayout,
+    scroller: Entity<MessageScrollerState>,
+    composer: Entity<TextareaState>,
+    renderers: ToolRenderers,
+    /// Per-message markdown state, fed incrementally while text streams.
+    texts: HashMap<String, Entity<TextViewState>>,
+    expanded: HashSet<String>,
+    collapsed: HashSet<String>,
+    /// Interrupts answered locally but not yet sent (several may be pending at once).
+    answered: HashMap<String, bool>,
+    title: SharedString,
+    subtitle: SharedString,
+    connected: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ChatEvent> for ChatView {}
+
+impl ChatView {
+    pub fn new(
+        model: Entity<ThreadModel>,
+        renderers: ToolRenderers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let layout = RowLayout::build(&model.read(cx).thread);
+        let count = layout.len();
+        let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 10)
+                .placeholder("Message the agent…  (Enter to send, Shift+Enter for a new line)")
+                .submit_on_enter(true)
+        });
+        let subscriptions = vec![
+            cx.subscribe(&model, |this, _, event: &ThreadChanged, cx| this.on_thread_changed(event, cx)),
+            cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.submit(window, cx);
+                }
+            }),
+        ];
+        ChatView {
+            model,
+            layout,
+            scroller,
+            composer,
+            renderers,
+            texts: HashMap::new(),
+            expanded: HashSet::new(),
+            collapsed: HashSet::new(),
+            answered: HashMap::new(),
+            title: "New chat".into(),
+            subtitle: SharedString::default(),
+            connected: true,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn model(&self) -> &Entity<ThreadModel> {
+        &self.model
+    }
+
+    pub fn set_header(
+        &mut self,
+        title: impl Into<SharedString>,
+        subtitle: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.title = title.into();
+        self.subtitle = subtitle.into();
+        cx.notify();
+    }
+
+    /// Whether there is an agent to send to (the composer is disabled otherwise).
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.connected = connected;
+        cx.notify();
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.layout.len()
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.layout.rows
+    }
+
+    /// Put the cursor in the composer of `chat`.
+    pub fn focus_composer(chat: &Entity<ChatView>, window: &mut Window, cx: &mut App) {
+        let composer = chat.read(cx).composer.clone();
+        composer.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() || !self.connected || self.model.read(cx).thread.is_running() {
+            return;
+        }
+        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.emit(ChatEvent::Send(text));
+    }
+
+    fn on_thread_changed(&mut self, event: &ThreadChanged, cx: &mut Context<Self>) {
+        // Feed streamed text to its markdown state; `set_text` appends when the new text
+        // extends the old, so only the tail is reparsed.
+        let mut updates = Vec::new();
+        {
+            let thread = &self.model.read(cx).thread;
+            for change in &event.changes {
+                if let Change::Message(id) = change
+                    && let Some(message) = thread.message(id)
+                {
+                    let parts = part_ranges(message);
+                    for (k, range) in parts.iter().enumerate() {
+                        if let Some(state) = self.texts.get(&part_key(id, k)) {
+                            updates.push((state.clone(), message.content[range.clone()].to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        if event.changes.iter().any(|c| matches!(c, Change::Messages)) {
+            self.texts.clear();
+            self.answered.clear();
+            updates.clear();
+        }
+        for (state, content) in updates {
+            state.update(cx, |state, cx| state.set_text(&content, cx));
+        }
+        if event.changes.iter().any(|c| matches!(c, Change::Run(_))) {
+            // A new run answers (or invalidates) what was clicked before.
+            let pending: HashSet<String> =
+                self.model.read(cx).thread.pending_interrupts().iter().map(|i| i.id.clone()).collect();
+            self.answered.retain(|id, _| pending.contains(id));
+        }
+        let thread = &self.model.read(cx).thread;
+        let new_layout = RowLayout::build(thread);
+        let old_len = self.layout.len();
+        let mut touched: Vec<usize> =
+            event.changes.iter().flat_map(|c| new_layout.affected(thread, c)).collect();
+        if new_layout.rows == self.layout.rows {
+            touched.sort_unstable();
+            touched.dedup();
+            self.scroller.update(cx, |scroller, cx| {
+                for ix in touched {
+                    scroller.remeasure_items(ix..ix + 1, cx);
+                }
+            });
+        } else if new_layout.rows.starts_with(&self.layout.rows) {
+            let added = new_layout.len() - old_len;
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.append(added, cx);
+                if old_len > 0 {
+                    scroller.remeasure_items(old_len - 1..old_len, cx);
+                }
+            });
+        } else {
+            // Rows were inserted or removed in the middle (e.g. a messages snapshot).
+            let common = new_layout.rows.iter().zip(&self.layout.rows).take_while(|(a, b)| a == b).count();
+            let new_len = new_layout.len();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.splice(common..old_len, new_len - common, cx);
+                if common > 0 {
+                    // Its spacing depends on the row after it, which changed.
+                    scroller.remeasure_items(common - 1..common, cx);
+                }
+            });
+        }
+        self.layout = new_layout;
+        cx.notify();
+    }
+
+    fn text_state(&mut self, message: &ChatMessage, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.part_state(message, 0, cx)
+    }
+
+    /// Markdown state for part `k` of a message (the whole text for unsplit messages).
+    fn part_state(
+        &mut self,
+        message: &ChatMessage,
+        k: usize,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        let key = part_key(&message.id, k);
+        if let Some(state) = self.texts.get(&key) {
+            return state.clone();
+        }
+        let content =
+            part_ranges(message).get(k).map(|r| message.content[r.clone()].to_string()).unwrap_or_default();
+        let state = cx.new(|cx| TextViewState::markdown(&content, cx).selectable(true));
+        self.texts.insert(key, state.clone());
+        state
+    }
+
+    fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.layout.rows.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        let body = match &row {
+            Row::Message(id) => self.render_message(id, cx),
+            Row::MessagePart(id, k) => match self.model.read(cx).thread.message(id).cloned() {
+                Some(message) => {
+                    let state = self.part_state(&message, *k, cx);
+                    div().w_full().child(TextView::new(&state)).into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+            Row::Reasoning(id) => self.render_reasoning(id, cx),
+            Row::ToolCall(id) => self.render_tool_call(id, window, cx),
+            Row::Subagent(id) => self.render_subagent(id, cx),
+            Row::RunNotice(id) => self.render_notice(id, cx),
+            Row::Working => h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Spinner::new().small())
+                .child("Working…")
+                .into_any_element(),
+        };
+        let gap = self.layout.spacing_after(ix);
+        div().w_full().max_w(px(860.)).mx_auto().px_4().pb(px(gap)).child(body).into_any_element()
+    }
+
+    fn render_message(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(message) = self.model.read(cx).thread.message(id).cloned() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        match message.role {
+            Role::User => {
+                let state = self.text_state(&message, cx);
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("msg-{}", message.id)))
+                            .max_w(px(620.))
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(theme.secondary)
+                            .text_color(theme.secondary_foreground)
+                            .child(TextView::new(&state)),
+                    )
+                    .into_any_element()
+            }
+            Role::Activity => {
+                let (kind, content) = message.activity.clone().unwrap_or_default();
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(kind)))
+                    .child(TextView::markdown(format!("activity-{}", message.id), json_block(&content)))
+                    .into_any_element()
+            }
+            Role::Tool => {
+                let state = self.text_state(&message, cx);
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(TextView::new(&state))
+                    .into_any_element()
+            }
+            _ => {
+                let state = self.text_state(&message, cx);
+                div()
+                    .id(SharedString::from(format!("msg-{}", message.id)))
+                    .w_full()
+                    .child(TextView::new(&state))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_reasoning(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(message) = self.model.read(cx).thread.message(id).cloned() else {
+            return div().into_any_element();
+        };
+        let open = self.expanded.contains(id);
+        let theme = cx.theme().clone();
+        let key = id.to_string();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("reasoning-{id}")))
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .child(if message.streaming { "Thinking…" } else { "Thought" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.expanded.remove(&key) {
+                            this.expanded.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                let state = self.text_state(&message, cx);
+                el.child(
+                    div()
+                        .pl_4()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(TextView::new(&state)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn pending_interrupt(&self, call: &ToolCallState, thread: &Thread) -> Option<Interrupt> {
+        let pending = thread.pending_interrupts();
+        pending
+            .iter()
+            .find(|i| i.tool_call_id.as_deref() == Some(&call.id))
+            .or_else(|| {
+                // An interrupt that names no tool call belongs to the one waiting for approval.
+                (call.status == ToolCallStatus::AwaitingApproval)
+                    .then(|| pending.iter().find(|i| i.tool_call_id.is_none()))
+                    .flatten()
+            })
+            .cloned()
+    }
+
+    fn render_tool_call(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let Some(call) = model.thread.tool_call(id).cloned() else {
+            return div().into_any_element();
+        };
+        let interrupt = self.pending_interrupt(&call, &model.thread);
+        let thread = model.thread.clone();
+        let theme = cx.theme().clone();
+        let awaiting = interrupt.is_some();
+        let open = if awaiting { !self.collapsed.contains(id) } else { self.expanded.contains(id) };
+        let args = call.parsed_args();
+        let summary = args.as_ref().map(|a| args_summary(a, 72)).unwrap_or_default();
+
+        let status: AnyElement = match call.status {
+            ToolCallStatus::Streaming | ToolCallStatus::Called => Spinner::new().xsmall().into_any_element(),
+            ToolCallStatus::AwaitingApproval => {
+                Tag::warning().small().child("Needs approval").into_any_element()
+            }
+            ToolCallStatus::AwaitingClient => {
+                Tag::info().small().child("Waiting for client").into_any_element()
+            }
+            ToolCallStatus::Completed => {
+                div().text_color(theme.success).child(IconName::CircleCheck).into_any_element()
+            }
+            ToolCallStatus::Abandoned => Tag::secondary().small().child("Stopped").into_any_element(),
+        };
+        let key = id.to_string();
+        let header = h_flex()
+            .id(SharedString::from(format!("tool-{id}")))
+            .gap_2()
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .child(div().text_color(theme.muted_foreground).child(IconName::SquareTerminal))
+            .child(div().text_sm().font_semibold().child(SharedString::from(call.name.clone())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(summary)),
+            )
+            .child(status)
+            .child(div().text_color(theme.muted_foreground).child(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let set = if awaiting { &mut this.collapsed } else { &mut this.expanded };
+                if !set.remove(&key) {
+                    set.insert(key.clone());
+                }
+                cx.notify();
+            }));
+
+        let body = open.then(|| {
+            let custom = self.renderers.get(&call.name).and_then(|render| render(&call, &thread, window, cx));
+            let generic = || {
+                let mut parts = Vec::new();
+                if !call.args.trim().is_empty() {
+                    let text = match &args {
+                        Some(value) => json_block(value),
+                        None => fenced("json", &call.args),
+                    };
+                    parts.push(
+                        TextView::markdown(format!("tool-{}-args", call.id), text)
+                            .selectable(true)
+                            .into_any_element(),
+                    );
+                }
+                parts
+            };
+            let mut body = v_flex().gap_2().px_3().pb_3();
+            body = match custom {
+                Some(el) => body.child(el),
+                None => body.children(generic()),
+            };
+            if let Some(result) = call.result.as_ref().filter(|r| !r.trim().is_empty())
+                && !matches!(call.name.as_str(), "read_file" | "ls")
+            {
+                let text = match serde_json::from_str::<Value>(result) {
+                    Ok(value @ (Value::Object(_) | Value::Array(_))) => json_block(&value),
+                    _ => fenced("", result),
+                };
+                body = body.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("Result"))
+                        .child(TextView::markdown(format!("tool-{}-result", call.id), text).selectable(true)),
+                );
+            }
+            body
+        });
+
+        let approval = interrupt.map(|interrupt| {
+            let answered = self.answered.get(&interrupt.id).copied();
+            let message = interrupt
+                .message
+                .clone()
+                .unwrap_or_else(|| format!("The agent wants to run `{}`.", call.name));
+            let (approve_id, reject_id) = (interrupt.id.clone(), interrupt.id.clone());
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.warning.opacity(0.08))
+                .child(div().flex_1().text_sm().child(SharedString::from(message)))
+                .child(
+                    Button::new(SharedString::from(format!("reject-{}", call.id)))
+                        .small()
+                        .outline()
+                        .label(if answered == Some(false) { "Rejected" } else { "Reject" })
+                        .disabled(answered.is_some())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.answer(reject_id.clone(), false, cx);
+                        })),
+                )
+                .child(
+                    Button::new(SharedString::from(format!("approve-{}", call.id)))
+                        .small()
+                        .primary()
+                        .label(if answered == Some(true) { "Approved" } else { "Approve" })
+                        .disabled(answered.is_some())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.answer(approve_id.clone(), true, cx);
+                        })),
+                )
+        });
+
+        v_flex()
+            .w_full()
+            .rounded_lg()
+            .border_1()
+            .border_color(if awaiting { theme.warning } else { theme.border })
+            .bg(theme.background)
+            .overflow_hidden()
+            .child(header)
+            .children(body)
+            .children(approval)
+            .into_any_element()
+    }
+
+    fn answer(&mut self, interrupt_id: String, approved: bool, cx: &mut Context<Self>) {
+        if self.answered.contains_key(&interrupt_id) {
+            return;
+        }
+        self.answered.insert(interrupt_id.clone(), approved);
+        cx.emit(ChatEvent::Answer { interrupt_id, approved });
+        cx.notify();
+    }
+
+    fn render_subagent(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.model.read(cx);
+        let Some(sub) = model.thread.subagent(id).cloned() else {
+            return div().into_any_element();
+        };
+        let messages: Vec<ChatMessage> = model.thread.subagent_messages(id).cloned().collect();
+        let tools: Vec<ToolCallState> = model
+            .thread
+            .tool_calls
+            .iter()
+            .filter(|c| c.subagent_run_id.as_deref() == Some(id))
+            .cloned()
+            .collect();
+        let theme = cx.theme().clone();
+        let open = !self.collapsed.contains(id);
+        let key = id.to_string();
+        let running = sub.status == SubagentStatus::Running;
+        v_flex()
+            .ml_6()
+            .pl_3()
+            .border_l_2()
+            .border_color(theme.border)
+            .gap_1()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("subagent-{id}")))
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_sm()
+                    .child(div().text_color(theme.muted_foreground).child(IconName::Bot))
+                    .child(div().font_semibold().child(SharedString::from(sub.name.clone())))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(subagent_status_label(&sub.status))),
+                    )
+                    .when(running, |el| el.child(Spinner::new().xsmall()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.collapsed.remove(&key) {
+                            this.collapsed.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                el.children(
+                    messages
+                        .iter()
+                        .filter(|m| m.role == Role::Assistant && !m.content.trim().is_empty())
+                        .map(|m| {
+                            let state = self.text_state(m, cx);
+                            div().text_sm().child(TextView::new(&state))
+                        }),
+                )
+                .children(tools.iter().map(|call| {
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(IconName::SquareTerminal)
+                        .child(SharedString::from(call.name.clone()))
+                        .child(SharedString::from(
+                            call.parsed_args().map(|a| args_summary(&a, 60)).unwrap_or_default(),
+                        ))
+                }))
+            })
+            .into_any_element()
+    }
+
+    fn render_notice(&mut self, run_id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(run) = self.model.read(cx).thread.runs.iter().find(|r| r.id == run_id).cloned() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let (color, text) = match &run.status {
+            RunStatus::Failed { code: Some(code), .. } if code == "cancelled" => {
+                (theme.muted_foreground, "Stopped.".to_string())
+            }
+            RunStatus::Failed { message, code } => (
+                theme.danger,
+                match code {
+                    Some(code) => format!("The run failed ({code}): {message}"),
+                    None => format!("The run failed: {message}"),
+                },
+            ),
+            _ => (theme.muted_foreground, "Stopped.".to_string()),
+        };
+        h_flex()
+            .gap_2()
+            .text_sm()
+            .text_color(color)
+            .child(IconName::TriangleAlert)
+            .child(div().flex_1().child(SharedString::from(text)))
+            .into_any_element()
+    }
+}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.composer.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for ChatView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let thread = &self.model.read(cx).thread;
+        let running = thread.is_running();
+        let empty = self.layout.is_empty();
+        let view = cx.entity().downgrade();
+        let list = MessageScroller::new("chat-list", self.scroller.clone(), move |ix, window, cx| {
+            view.upgrade()
+                .map(|view| view.update(cx, |this, cx| this.render_row(ix, window, cx)))
+                .unwrap_or_else(|| div().into_any_element())
+        })
+        // Rows space themselves (see RowLayout::spacing_after).
+        .with_row_style(StyleRefinement::default().pb_0())
+        .size_full();
+
+        let header = h_flex()
+            .h(px(44.))
+            .px_4()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_semibold().truncate().child(self.title.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(self.subtitle.clone()),
+            );
+
+        let send = if running {
+            Button::new("stop")
+                .small()
+                .danger()
+                .icon(IconName::Pause)
+                .label("Stop")
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChatEvent::Cancel)))
+        } else {
+            Button::new("send")
+                .small()
+                .primary()
+                .icon(IconName::ArrowUp)
+                .label("Send")
+                .disabled(!self.connected)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit(window, cx)))
+        };
+
+        let composer = div().w_full().max_w(px(860.)).mx_auto().px_4().pb_4().pt_2().child(
+            v_flex()
+                .gap_2()
+                .p_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(Textarea::new(&self.composer).appearance(false).disabled(!self.connected))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(if self.connected {
+                            ""
+                        } else {
+                            "Connect to an agent to start"
+                        }))
+                        .child(send),
+                ),
+        );
+
+        v_flex()
+            .id("chat-view")
+            .size_full()
+            .bg(theme.background)
+            .child(header)
+            .child(div().flex_1().min_h_0().relative().child(list).when(empty, |el| {
+                el.child(
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .text_color(theme.muted_foreground)
+                        .child(div().text_2xl().child(IconName::Bot))
+                        .child(div().text_sm().child("Ask the agent something to start.")),
+                )
+            }))
+            .child(composer)
+    }
+}
+
+fn part_key(id: &str, k: usize) -> String {
+    if k == 0 { id.to_string() } else { format!("{id}#{k}") }
+}
+
+/// Assistant messages render in parts (see [`split_markdown`]); others whole.
+fn part_ranges(message: &ChatMessage) -> Vec<std::ops::Range<usize>> {
+    if message.role == Role::Assistant && message.subagent_run_id.is_none() {
+        split_markdown(&message.content, PART_BYTES)
+    } else {
+        std::iter::once(0..message.content.len()).collect()
+    }
+}
+
+/// The resume payload for an approval.
+pub fn approval_payload(approved: bool) -> Value {
+    if approved {
+        json!({ "approved": true })
+    } else {
+        json!({ "approved": false, "reason": "Rejected in Sewana" })
+    }
+}

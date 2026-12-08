@@ -1,0 +1,16 @@
+{
+  "name": "tool_call",
+  "description": "The agent calls a backend tool (get_weather), receives its result, then answers in text.",
+  "frameworks": ["langgraph", "pydantic_ai", "crewai", "llamaindex"],
+  "legs": [
+    {
+      "input": {
+        "messages": [{ "id": "user-1", "role": "user", "content": "What's the weather in Bangkok?" }]
+      }
+    }
+  ],
+  "script": [
+    { "tool_calls": [{ "name": "get_weather", "args": { "city": "Bangkok" } }] },
+    { "text": "It's sunny and 32°C in Bangkok right now." }
+  ]
+}
