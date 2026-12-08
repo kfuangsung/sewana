@@ -36,6 +36,13 @@ On the right, tabs appear as the agent uses them: **Plan**, **Files**, **Agents*
 (subagents), **State** (other shared state) and **Timeline** (runs, steps and tool calls
 with durations). A plain chat agent shows only the timeline.
 
+## The window
+
+Drag the title bar to move the window; double-click it to maximize. F11 (Ctrl+Cmd+F on
+macOS) toggles fullscreen. The window reopens at the size it had when you quit, maximized
+if it was. On Linux desktops that draw their own title bars (KDE, for example) Sewana uses
+theirs; on GNOME it draws its own, with minimize, maximize and close.
+
 ## History
 
 Every conversation is saved to `threads.sqlite3` in the data directory

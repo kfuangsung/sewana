@@ -18,6 +18,42 @@ pub struct Settings {
     pub theme: ThemeChoice,
     /// Show the state, plan, files and timeline panels when the agent provides them.
     pub show_side_panels: bool,
+    /// The window's size and state when the app last quit.
+    pub window: Option<SavedWindow>,
+}
+
+/// Restore size (logical pixels) and whether the window was maximized or fullscreen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl SavedWindow {
+    /// The smallest window that still fits the sidebar, chat and side panel.
+    pub const MIN: (f32, f32) = (720., 480.);
+
+    #[cfg(feature = "gui")]
+    pub fn from_bounds(bounds: gpui_kit::WindowBounds) -> Self {
+        let (restore, maximized) = match bounds {
+            gpui_kit::WindowBounds::Windowed(b) => (b, false),
+            // Fullscreen reopens maximized: starting fullscreen surprises people.
+            gpui_kit::WindowBounds::Maximized(b) | gpui_kit::WindowBounds::Fullscreen(b) => (b, true),
+        };
+        SavedWindow {
+            width: f32::from(restore.size.width),
+            height: f32::from(restore.size.height),
+            maximized,
+        }
+    }
+
+    /// Size to open at, never below [`SavedWindow::MIN`] (a corrupt file must not hide the app).
+    pub fn size(&self) -> (f32, f32) {
+        let ok = |v: f32, min: f32| if v.is_finite() && v >= min { v } else { min };
+        (ok(self.width, Self::MIN.0), ok(self.height, Self::MIN.1))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -36,6 +72,7 @@ impl Default for Settings {
             last_connection: None,
             theme: ThemeChoice::System,
             show_side_panels: true,
+            window: None,
         }
     }
 }
@@ -95,5 +132,22 @@ impl Settings {
 
     pub fn connection(&self, id: &str) -> Option<&Connection> {
         self.connections.iter().find(|c| c.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_window_round_trips_and_stays_usable() {
+        // Settings written before `window` existed still load.
+        let old: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).expect("old settings");
+        assert_eq!(old.window, None);
+        let w = SavedWindow { width: 1500., height: 900., maximized: true };
+        let json = serde_json::to_string(&Settings { window: Some(w), ..Settings::default() }).expect("json");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("back").window, Some(w));
+        // A corrupt or tiny size never opens an unusable window.
+        assert_eq!(SavedWindow { width: 10., height: f32::NAN, maximized: false }.size(), SavedWindow::MIN);
     }
 }

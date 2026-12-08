@@ -93,6 +93,43 @@ fn push(client: &FakeClient, run: usize, events: &[Event], done: bool) {
 }
 
 #[gpui_kit::test]
+fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (window, _ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| workspace(window, cx))
+            })
+        })
+        .expect("window");
+
+    // GNOME on Wayland: no server decorations, so we draw min/max/close.
+    cx.simulate_window_decorations_change(
+        window,
+        gpui_kit::Decorations::Client { tiling: Default::default() },
+    );
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("title-bar").is_some(), "title bar drawn");
+        for control in ["minimize", "maximize", "close"] {
+            assert!(window.try_find(control).is_some(), "{control} button");
+        }
+    })
+    .expect("client");
+
+    // KDE and others draw their own: no second title bar.
+    cx.simulate_window_decorations_change(window, gpui_kit::Decorations::Server);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("title-bar").is_none(), "no duplicate title bar");
+    })
+    .expect("server");
+}
+
+#[gpui_kit::test]
 fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);

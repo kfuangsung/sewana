@@ -16,6 +16,8 @@ First release.
 - Agents over HTTP + SSE (optional bearer token), or launched locally over stdio and
   stopped on quit.
 - Conversations are stored in SQLite. Light and dark themes.
+- A title bar with minimize, maximize and close where the desktop does not draw one
+  (GNOME on Wayland); F11 fullscreen; the window reopens at its last size and state.
 - `sewana open --launch agent.py:graph` starts the agent and the app in one command.
 - An agent that cannot be reached is reported when you connect, with the cause
   ("nothing is listening at URL; is the agent running?").

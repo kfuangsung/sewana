@@ -48,5 +48,8 @@ cargo run --release -p sewana-app
 
 - [ ] Toggle light/dark (bottom left); restart: the choice is kept.
 - [ ] Resize the window narrow and wide; HiDPI (200%) text is crisp.
+- [ ] GNOME: the title bar shows minimize, maximize and close, and each works; drag moves
+      the window; double-click maximizes. KDE: only the desktop's own title bar shows.
+- [ ] F11 enters and leaves fullscreen. Maximize, quit and reopen: it opens maximized.
 - [ ] A 10,000-token answer (`SEWANA_MODEL` with a "write a very long essay" prompt) scrolls
       at full frame rate (use the OS frame-rate overlay where available).

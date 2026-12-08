@@ -8,11 +8,11 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    AppContext, AsyncApp, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions,
-    WeakEntity, Window, WindowOptions,
+    AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
     component::{
-        ActiveTheme, IconName, Sizable, StyledExt, Theme, ThemeMode,
+        ActiveTheme, IconName, Sizable, StyledExt, Theme, ThemeMode, TitleBar,
         button::{Button, ButtonVariants},
         h_flex,
         scroll::ScrollableElement,
@@ -31,9 +31,17 @@ use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, appr
 use crate::{
     connections::Connection,
     launcher::{ConnectForm, ConnectFormEvent},
-    settings::{Settings, ThemeChoice, data_dir},
+    settings::{SavedWindow, Settings, ThemeChoice, data_dir},
     tail::now_ms,
 };
+
+actions!(
+    sewana,
+    [
+        /// Enter or leave fullscreen (F11; Ctrl+Cmd+F on macOS).
+        ToggleFullscreen
+    ]
+);
 
 /// What the workspace needs from a transport. The app uses [`Transport`]; tests use a
 /// fake whose channels they drive themselves.
@@ -130,7 +138,12 @@ impl Workspace {
             // GPUI may exit without dropping views: stop launched agents explicitly.
             cx.on_app_quit(|this, _| {
                 this.client.shutdown();
+                this.save_settings(); // the window size and state, tracked below
                 async {}
+            }),
+            // Track size and maximized state in memory; written once, on quit.
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.settings.window = Some(SavedWindow::from_bounds(window.window_bounds()));
             }),
         ];
         let connection = settings
@@ -756,7 +769,7 @@ fn apply_theme(choice: ThemeChoice, window: &mut Window, cx: &mut gpui_kit::App)
 type App = gpui_kit::App;
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let show_panel = self.settings.show_side_panels && !self.panel.read(cx).is_empty(cx);
         let notice = self.notice.clone().map(|(text, is_error)| {
@@ -786,12 +799,14 @@ impl Render for Workspace {
                 .bg(theme.overlay)
                 .child(form.clone())
         });
-        h_flex()
-            .id("workspace")
-            .size_full()
-            .relative()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+        let title_bar = draws_title_bar(window).then(|| {
+            TitleBar::new()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(self.window_title(cx)))
+        });
+        let body = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .child(self.render_sidebar(cx))
             .child(
                 v_flex()
@@ -803,9 +818,42 @@ impl Render for Workspace {
             )
             .when(show_panel, |el| {
                 el.child(div().w(px(360.)).h_full().flex_shrink_0().child(self.panel.clone()))
-            })
+            });
+        v_flex()
+            .id("workspace")
+            .key_context("Workspace")
+            .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
+            .size_full()
+            .relative()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .children(title_bar)
+            .child(body)
             .children(overlay)
     }
+}
+
+impl Workspace {
+    /// "Sewana", or "<chat title> · Sewana" once the chat has one.
+    fn window_title(&self, _cx: &App) -> SharedString {
+        let title = self
+            .thread_id
+            .as_ref()
+            .and_then(|id| self.threads.iter().find(|t| &t.id == id))
+            .and_then(|t| t.title.clone());
+        match title {
+            Some(title) => format!("{title} · Sewana").into(),
+            None => "Sewana".into(),
+        }
+    }
+}
+
+/// Draw our own title bar (minimize, maximize, close, drag to move, double click to
+/// maximize) unless the desktop draws one: on Linux that is server-side decorations
+/// (e.g. KDE); GNOME leaves it to the app. macOS and Windows always use ours, merged
+/// with the system controls.
+fn draws_title_bar(window: &Window) -> bool {
+    !cfg!(target_os = "linux") || matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
 fn open_store() -> Result<Store, String> {
@@ -850,11 +898,24 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
     };
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        cx.bind_keys([
+            KeyBinding::new("f11", ToggleFullscreen, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+        ]);
+        let saved = crate::settings::Settings::load().window;
+        let (width, height) = saved.map(|w| w.size()).unwrap_or((1280., 820.));
+        let centered = Bounds::centered(None, size(px(width), px(height)), cx);
+        let base = TitleBar::window_options();
         let options = WindowOptions {
-            titlebar: Some(TitlebarOptions { title: Some("Sewana".into()), ..Default::default() }),
-            window_bounds: Some(gpui_kit::WindowBounds::centered(None, size(px(1280.), px(820.)), cx)),
+            titlebar: Some(TitlebarOptions { title: Some("Sewana".into()), ..TitleBar::title_bar_options() }),
+            window_bounds: Some(if saved.is_some_and(|w| w.maximized) {
+                gpui_kit::WindowBounds::Maximized(centered)
+            } else {
+                gpui_kit::WindowBounds::Windowed(centered)
+            }),
+            window_min_size: Some(size(px(SavedWindow::MIN.0), px(SavedWindow::MIN.1))),
             app_id: Some("dev.sewana.Sewana".into()),
-            ..Default::default()
+            ..base
         };
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
             let workspace = cx.new(|cx| {
