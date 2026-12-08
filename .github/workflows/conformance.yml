@@ -13,6 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          # CrewAI and LlamaIndex do not support 3.14 yet; their extras skip it.
+          python-version: "3.13"
       - run: uv sync --project python/sewana --all-extras
       - name: Python adapters reproduce the goldens
         run: uv run --project python/sewana python scripts/record_golden.py --check
