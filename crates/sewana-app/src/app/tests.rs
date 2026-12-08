@@ -585,3 +585,138 @@ fn perf_deep_agent_60_tool_calls() {
     assert!(transcript.contains("call-59"));
     assert!(stats.pct(0.95) < 16.7, "{}", stats.report("60 tool calls"));
 }
+
+// ------------------------------------------------------------------ README demo
+
+/// Frames for the README demo GIF: a recorded Deep Agents run replayed through the real
+/// workspace, offscreen. `scripts/demo/make-gif.sh` records the stream, runs this and
+/// assembles `docs/assets/demo.gif`.
+#[test]
+#[ignore = "renders with the GPU; run by scripts/demo/make-gif.sh"]
+fn demo_frames() {
+    use gpui_kit::{HeadlessAppContext, px, size};
+    use sewana_ui::{ChatView, PanelTab};
+    use std::{fmt::Write as _, time::Duration};
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/demo");
+    let stream = std::fs::read_to_string(root.join("stream.jsonl")).expect("record the stream first");
+    let events: Vec<Event> = stream.lines().map(|l| Event::from_json(l).expect("event")).collect();
+    let frames_dir = root.join("frames");
+    let _ = std::fs::remove_dir_all(&frames_dir);
+    std::fs::create_dir_all(&frames_dir).expect("frames dir");
+
+    // An agent with a name and two earlier chats, as after a day of use.
+    let agent = Connection::http("Research agent", "http://127.0.0.1:8000/");
+    let settings = Settings {
+        last_connection: Some(agent.id.clone()),
+        connections: vec![agent.clone()],
+        ..Settings::default()
+    };
+    let store = Store::open_in_memory().expect("store");
+    for (i, title) in ["Compare Rust web frameworks", "Summarise the Q3 roadmap"].iter().enumerate() {
+        store.create_thread(&format!("old-{i}"), Some(title), &agent.id, 1_000 + i as u64).expect("thread");
+    }
+    let client = Rc::new(FakeClient::default());
+    client.info.borrow_mut().push_back(Ok(Some(AgentInfo {
+        name: "deep-researcher".into(),
+        framework: "langgraph".into(),
+        protocol_version: "1.0".into(),
+        sewana: "0.1.0".into(),
+    })));
+
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        std::sync::Arc::new(gpui_kit::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let (c, ws_slot, store_cell) = (client.clone(), slot.clone(), RefCell::new(Some(store)));
+    let handle = cx
+        .open_window(size(px(1280.), px(820.)), move |window, cx| {
+            let store = store_cell.borrow_mut().take();
+            let ws = cx.new(|cx| Workspace::with_parts(settings.clone(), store, None, c, false, window, cx));
+            *ws_slot.borrow_mut() = Some(ws.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
+        })
+        .expect("headless window");
+    let ws = slot.borrow_mut().take().expect("workspace");
+    let chat = cx.update(|cx| ws.read(cx).chat().clone());
+
+    // Each frame is shown for `ms`; sleeping that long too gives the timeline real durations.
+    let mut list = String::new();
+    let mut n = 0;
+    let mut frame = |cx: &mut HeadlessAppContext, ms: u64| {
+        // The run task waits a few ms between drains; headless timers fire only when the
+        // clock advances.
+        cx.advance_clock(Duration::from_millis(20));
+        cx.run_until_parked();
+        let name = format!("{n:04}.png");
+        cx.capture_screenshot(handle.into()).expect("screenshot").save(frames_dir.join(&name)).expect("save");
+        writeln!(list, "file '{name}'\nduration {:.3}", ms as f64 / 1000.).expect("list");
+        n += 1;
+        std::thread::sleep(Duration::from_millis(ms.min(400)));
+    };
+
+    frame(&mut cx, 1200);
+    let text = "Research Bangkok's canals and write me a short report.";
+    let _ = cx.update_window(handle.into(), |_, window, cx| ChatView::focus_composer(&chat, window, cx));
+    let chars: Vec<char> = text.chars().collect();
+    for end in (2..=chars.len()).step_by(2).chain([chars.len()]) {
+        let draft: String = chars[..end].iter().collect();
+        let _ =
+            cx.update_window(handle.into(), |_, window, cx| ChatView::set_draft(&chat, &draft, window, cx));
+        frame(&mut cx, 45);
+    }
+    frame(&mut cx, 500);
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.send(text.into(), cx)));
+    let _ = cx.update_window(handle.into(), |_, window, cx| ChatView::set_draft(&chat, "", window, cx));
+    frame(&mut cx, 500);
+
+    let (thread_id, run_id) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let mut pending: Vec<Event> = Vec::new();
+    let mut deltas = 0;
+    for event in events {
+        let kind = serde_json::from_str::<serde_json::Value>(&event.to_json()).expect("json")["type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        pending.push(retarget(event, &thread_id, &run_id));
+        let pause = match kind.as_str() {
+            "TEXT_MESSAGE_CONTENT" => {
+                deltas += 1;
+                (deltas % 3 == 0).then_some(70)
+            }
+            "TOOL_CALL_START" | "MESSAGES_SNAPSHOT" => Some(250),
+            "TOOL_CALL_END" | "TOOL_CALL_RESULT" | "STATE_SNAPSHOT" => Some(450),
+            "SUBAGENT_STARTED" | "SUBAGENT_FINISHED" | "RUN_FINISHED" => Some(700),
+            _ => None,
+        };
+        if let Some(ms) = pause {
+            push(&client, 0, &std::mem::take(&mut pending), false);
+            frame(&mut cx, ms);
+        }
+    }
+    push(&client, 0, &pending, true);
+    frame(&mut cx, 1500);
+
+    // Tour the workspace panel.
+    for (tab, ms) in [(PanelTab::Files, 2600), (PanelTab::Agents, 2000), (PanelTab::Timeline, 2600)] {
+        cx.update(|cx| {
+            let panel = ws.read(cx).panel.clone();
+            panel.update(cx, |panel, cx| panel.select(tab, cx));
+        });
+        frame(&mut cx, ms);
+    }
+    // ffmpeg's concat demuxer drops the last entry's duration unless the file is repeated.
+    let last = format!("{:04}.png", n - 1);
+    writeln!(list, "file '{last}'").expect("list");
+    std::fs::write(frames_dir.join("frames.txt"), list).expect("frame list");
+    eprintln!("wrote {n} frames to {}", frames_dir.display());
+}

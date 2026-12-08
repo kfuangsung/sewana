@@ -62,17 +62,19 @@ impl PanelTab {
     }
 }
 
-/// The latest plan: from state (`todos`, Deep Agents) or the last `write_todos` call.
+/// The latest plan. A finished `write_todos` call sets `todos` to exactly its arguments,
+/// so the newest one wins: the state snapshot that reflects it can arrive several steps
+/// later (Deep Agents), and the plan should tick off when the call does. Otherwise
+/// `todos` from state, then a `write_todos` call still in flight.
 pub fn todos(thread: &Thread) -> Vec<Value> {
-    if let Some(list) = thread.state.get("todos").and_then(Value::as_array) {
-        return list.clone();
-    }
-    thread
-        .tool_calls
-        .iter()
-        .rev()
-        .filter(|c| c.name == "write_todos" && c.subagent_run_id.is_none())
-        .find_map(|c| c.parsed_args()?.get("todos")?.as_array().cloned())
+    let calls =
+        || thread.tool_calls.iter().rev().filter(|c| c.name == "write_todos" && c.subagent_run_id.is_none());
+    let args = |c: &sewana_store::ToolCallState| c.parsed_args()?.get("todos")?.as_array().cloned();
+    calls()
+        .filter(|c| c.status == sewana_store::ToolCallStatus::Completed)
+        .find_map(args)
+        .or_else(|| thread.state.get("todos").and_then(Value::as_array).cloned())
+        .or_else(|| calls().find_map(args))
         .unwrap_or_default()
 }
 
@@ -318,5 +320,50 @@ impl Render for SidePanel {
             .border_color(theme.border)
             .child(tabs)
             .child(div().id("side-panel-body").flex_1().min_h_0().p_3().overflow_y_scrollbar().child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use sewana_core::Event;
+
+    use super::*;
+
+    fn apply(thread: &mut Thread, events: &[Value]) {
+        for e in events {
+            let event = Event::from_json(&e.to_string()).expect("event");
+            thread.apply(&event);
+        }
+    }
+
+    #[test]
+    fn a_finished_write_todos_call_wins_over_a_stale_snapshot() {
+        let mut thread = Thread::new("t");
+        let plan = |status: &str| json!({"todos": [{"content": "Research", "status": status}]});
+        apply(
+            &mut thread,
+            &[
+                json!({"type": "RUN_STARTED", "threadId": "t", "runId": "r"}),
+                json!({"type": "STATE_SNAPSHOT", "snapshot": plan("in_progress")}),
+            ],
+        );
+        assert_eq!(todos(&thread)[0]["status"], "in_progress", "state when no call has finished");
+
+        let args = plan("completed").to_string();
+        apply(
+            &mut thread,
+            &[
+                json!({"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": "write_todos"}),
+                json!({"type": "TOOL_CALL_ARGS", "toolCallId": "c1", "delta": args}),
+                json!({"type": "TOOL_CALL_END", "toolCallId": "c1"}),
+            ],
+        );
+        assert_eq!(todos(&thread)[0]["status"], "in_progress", "in flight: the snapshot still rules");
+        apply(
+            &mut thread,
+            &[json!({"type": "TOOL_CALL_RESULT", "messageId": "m1", "toolCallId": "c1", "content": "ok"})],
+        );
+        assert_eq!(todos(&thread)[0]["status"], "completed", "the finished call, before any new snapshot");
     }
 }
