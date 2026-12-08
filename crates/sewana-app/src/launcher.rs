@@ -84,15 +84,7 @@ impl ConnectForm {
                 }
                 let project =
                     Some(Self::value(&self.project, cx)).filter(|p| !p.is_empty()).map(PathBuf::from);
-                let id = match &project {
-                    Some(p) => format!("launch:{}:{target}", p.display()),
-                    None => format!("launch:{target}"),
-                };
-                Ok(Connection {
-                    id,
-                    name: if name.is_empty() { target.clone() } else { name },
-                    kind: ConnectionKind::Launch { target, uv_project: project, python: None, cwd: None },
-                })
+                Ok(Connection::launch(target, project, Some(name)))
             }
         }
     }

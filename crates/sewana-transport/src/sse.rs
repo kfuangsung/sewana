@@ -148,6 +148,33 @@ fn request(
     }
 }
 
+/// A reqwest error in words: the root cause and where, instead of the top-level
+/// "error sending request for url (...)".
+pub(crate) fn describe(error: &reqwest::Error, url: &str) -> String {
+    use std::error::Error as _;
+    let mut causes: Vec<String> = Vec::new();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return format!("nothing is listening at {url}; is the agent running?");
+        }
+        let text = cause.to_string();
+        if !causes.iter().any(|c| c.contains(&text)) {
+            causes.push(text);
+        }
+        source = cause.source();
+    }
+    if error.is_timeout() {
+        return format!("{url} did not answer in time");
+    }
+    match causes.last() {
+        Some(root) => format!("{url}: {root}"),
+        None => format!("{url}: {error}"),
+    }
+}
+
 /// Fetch `GET {url}/info` (served by the `sewana` Python package; other servers may not).
 pub(crate) async fn fetch_info(
     client: &reqwest::Client,
@@ -156,7 +183,7 @@ pub(crate) async fn fetch_info(
     let response = request(client, endpoint, &endpoint.sibling("info"), true)
         .send()
         .await
-        .map_err(|e| TransportError::Connect(e.to_string()))?;
+        .map_err(|e| TransportError::Connect(describe(&e, &endpoint.url)))?;
     match response.status().as_u16() {
         200 => response.json().await.map(Some).map_err(|e| TransportError::Protocol(e.to_string())),
         401 | 403 => Err(TransportError::Unauthorized),
@@ -191,14 +218,18 @@ pub(crate) async fn run_http(
         };
         if retryable && attempt < options.retries {
             attempt += 1;
-            tracing::warn!(attempt, "agent request failed, retrying");
+            let reason = match &result {
+                Err(e) => describe(e, &endpoint.url),
+                Ok(r) => format!("HTTP {}", r.status()),
+            };
+            tracing::warn!(attempt, %reason, "agent request failed, retrying");
             tokio::select! {
                 _ = cancel.cancelled() => return Err(TransportError::Cancelled),
                 _ = tokio::time::sleep(options.retry_backoff * attempt) => {}
             }
             continue;
         }
-        break result.map_err(|e| TransportError::Connect(e.to_string()))?;
+        break result.map_err(|e| TransportError::Connect(describe(&e, &endpoint.url)))?;
     };
 
     let status = response.status();
@@ -231,7 +262,10 @@ pub(crate) async fn run_http(
         let chunk = match next {
             Err(_) => return Err(TransportError::Timeout(options.idle_timeout)),
             Ok(None) => break,
-            Ok(Some(Err(e))) => return Err(TransportError::Connect(e.to_string())),
+            Ok(Some(Err(e))) => {
+                let reason = describe(&e, &endpoint.url);
+                return Err(TransportError::Connect(format!("the connection dropped mid-run ({reason})")));
+            }
             Ok(Some(Ok(bytes))) => bytes,
         };
         for payload in parser.feed(&chunk) {

@@ -16,6 +16,9 @@ First release.
 - Agents over HTTP + SSE (optional bearer token), or launched locally over stdio and
   stopped on quit.
 - Conversations are stored in SQLite. Light and dark themes.
+- `sewana open --launch agent.py:graph` starts the agent and the app in one command.
+- An agent that cannot be reached is reported when you connect, with the cause
+  ("nothing is listening at URL; is the agent running?").
 - `sewana tail` prints an agent's live AG-UI stream and needs no GUI.
 
 ### Crates

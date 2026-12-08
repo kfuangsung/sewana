@@ -32,8 +32,11 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
+        // GPUI warns once per weight when the macOS-style ".SystemUIFont" is missing on
+        // Linux, then falls back to an installed font; that is noise for users.
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("SEWANA_LOG").unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_env("SEWANA_LOG")
+                .unwrap_or_else(|_| "warn,gpui::text_system=error".into()),
         )
         .with_writer(std::io::stderr)
         .init();

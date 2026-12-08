@@ -9,8 +9,15 @@ The sidebar lists your agents. **+** adds one:
   app runs `sewana serve … -t stdio` (with `uv run --project` when a project is set),
   keeps it running between messages, and stops it on quit.
 
-`sewana open --connect URL` opens the app on an agent; `--send TEXT` also sends a first
-message.
+Two ways to run an agent:
+
+- **Two commands:** `sewana serve agent.py:graph` in one terminal, then
+  `sewana open --connect http://127.0.0.1:8000/`. Use this for agents on another machine
+  or in a container, or when you restart the agent often.
+- **One command:** `sewana open --launch agent.py:graph`. The app starts the agent over
+  stdio and stops it when you quit.
+
+`--send TEXT` also sends a first message.
 
 ## Chatting
 

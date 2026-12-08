@@ -216,8 +216,15 @@ fn http_connection_refused_after_retries() {
         let options =
             HttpOptions { retries: 1, retry_backoff: Duration::from_millis(10), ..Default::default() };
         let transport = Transport::with_options(options).expect("transport");
-        let (_, _, failed) = collect(&transport.run(&AgentEndpoint::http(url), input())).await;
-        assert!(matches!(failed, Some(TransportError::Connect(_))), "{failed:?}");
+        let (_, _, failed) = collect(&transport.run(&AgentEndpoint::http(url.clone()), input())).await;
+        let Some(TransportError::Connect(message)) = failed else { panic!("{failed:?}") };
+        // Says what happened and where, not reqwest's bare "error sending request".
+        assert!(message.contains("nothing is listening at") && message.contains(&url), "{message}");
+        let info = transport.info(&AgentEndpoint::http(url)).recv().await.expect("info");
+        assert!(
+            matches!(&info, Err(TransportError::Connect(m)) if m.contains("nothing is listening")),
+            "{info:?}"
+        );
         drop(transport_in_blocking(transport));
     });
 }

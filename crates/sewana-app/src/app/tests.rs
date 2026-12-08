@@ -39,6 +39,8 @@ fn test_settings() -> Settings {
 #[derive(Default)]
 struct FakeClient {
     runs: RefCell<Vec<(RunAgentInput, async_channel::Sender<RunUpdate>)>>,
+    /// Answers for successive `info` calls; when empty the client cannot ask.
+    info: RefCell<std::collections::VecDeque<Result<Option<AgentInfo>, TransportError>>>,
 }
 
 impl AgentClient for FakeClient {
@@ -53,7 +55,10 @@ impl AgentClient for FakeClient {
         &self,
         _: &AgentEndpoint,
     ) -> Option<async_channel::Receiver<Result<Option<AgentInfo>, TransportError>>> {
-        None
+        let reply = self.info.borrow_mut().pop_front()?;
+        let (tx, rx) = async_channel::bounded(1);
+        tx.try_send(reply).expect("info reply");
+        Some(rx)
     }
 }
 
@@ -188,6 +193,44 @@ fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
         (live, ws.model().read(cx).thread.transcript())
     });
     assert_eq!(live, reloaded);
+}
+
+#[gpui_kit::test]
+fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    client.info.borrow_mut().push_back(Err(TransportError::Connect(
+        "nothing is listening at http://127.0.0.1:9/; is the agent running?".into(),
+    )));
+    let c = client.clone();
+    let (_window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).expect("notice");
+    assert!(
+        notice.starts_with("Can't reach Test agent: could not reach the agent: nothing is listening"),
+        "{notice}"
+    );
+
+    // The agent comes up; sending asks again, and the notice goes away.
+    let info = AgentInfo {
+        name: "weather-chat".into(),
+        framework: "langgraph".into(),
+        protocol_version: "1.0".into(),
+        sewana: "0.1.0".into(),
+    };
+    client.info.borrow_mut().push_back(Ok(Some(info)));
+    ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)), None);
 }
 
 #[gpui_kit::test]

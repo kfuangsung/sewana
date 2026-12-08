@@ -91,6 +91,8 @@ pub struct Workspace {
     /// Answers to the current pending interrupts, sent once all are answered.
     answers: HashMap<String, bool>,
     notice: Option<(SharedString, bool)>,
+    /// The notice is "can't reach the agent" from the info check; cleared when it answers.
+    notice_is_reachability: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,6 +155,7 @@ impl Workspace {
             active: None,
             answers: HashMap::new(),
             notice: store_error.map(|e| (e.into(), true)),
+            notice_is_reachability: false,
             _subscriptions: subscriptions,
         };
         apply_theme(workspace.settings.theme, window, cx);
@@ -162,6 +165,11 @@ impl Workspace {
 
     pub fn chat(&self) -> &Entity<ChatView> {
         &self.chat
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // read by tests
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|(text, _)| text.as_ref())
     }
 
     #[cfg_attr(not(test), allow(dead_code))] // read by tests
@@ -236,12 +244,36 @@ impl Workspace {
         }
         let Some(rx) = self.client.info(&connection.endpoint()) else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(info))) = rx.recv().await {
-                let _ = this.update(cx, |ws, cx| {
-                    ws.agent_info.insert(connection.id.clone(), info);
-                    ws.update_header(cx);
-                });
-            }
+            let Ok(reply) = rx.recv().await else { return };
+            let _ = this.update(cx, |ws, cx| {
+                let current = ws.connection.as_ref().is_some_and(|c| c.id == connection.id);
+                match reply {
+                    Ok(info) => {
+                        if let Some(info) = info {
+                            ws.agent_info.insert(connection.id.clone(), info);
+                        }
+                        if current && ws.notice_is_reachability {
+                            ws.notice = None;
+                            ws.notice_is_reachability = false;
+                        }
+                    }
+                    // Say so now, not only after the first message fails.
+                    Err(error) if current => {
+                        ws.notice = Some((
+                            format!(
+                                "Can't reach {}: {}. Start the agent, then send.",
+                                connection.name, error
+                            )
+                            .into(),
+                            true,
+                        ));
+                        ws.notice_is_reachability = true;
+                    }
+                    Err(_) => {}
+                }
+                ws.update_header(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -347,6 +379,9 @@ impl Workspace {
         if self.active.is_some() {
             return self.notify_error("Wait for the current run to finish, or stop it.", cx);
         }
+        if !self.agent_info.contains_key(&connection.id) {
+            self.fetch_info(cx); // the agent may have started since we last asked
+        }
         let thread_id = self.ensure_thread(cx);
         let message_id = new_id("user");
         let entry = (LogEntry::User { id: message_id.clone(), text: text.clone() }, Some(now_ms()));
@@ -394,6 +429,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
+        self.notice_is_reachability = false;
         let handle = Rc::new(self.client.run(&connection.endpoint(), input));
         let updates = handle.updates.clone();
         let run_id = handle.run_id.clone();
@@ -441,7 +477,8 @@ impl Workspace {
                         other => (other.to_string(), "transport_error"),
                     };
                     if !matches!(error, TransportError::Cancelled) {
-                        self.notice = Some((format!("The agent could not be reached: {error}").into(), true));
+                        self.notice = Some((capitalize(&error.to_string()).into(), true));
+                        self.notice_is_reachability = false;
                     }
                     let open =
                         self.thread_is_running(thread_id, cx) || !events.iter().any(|(e, _)| e.is_terminal());
@@ -506,6 +543,16 @@ impl Workspace {
     }
 
     /// Select the HTTP agent at `url`, saving it if it is new.
+    /// Save `connection` (replacing one with the same id) and switch to it.
+    pub fn add_connection(&mut self, connection: Connection, cx: &mut Context<Self>) {
+        match self.settings.connections.iter_mut().find(|c| c.id == connection.id) {
+            Some(existing) => *existing = connection.clone(),
+            None => self.settings.connections.push(connection.clone()),
+        }
+        self.save_settings();
+        self.select_connection(Some(connection), cx);
+    }
+
     pub fn connect_url(&mut self, url: &str, cx: &mut Context<Self>) {
         let connection = match self.settings.connections.iter().find(|c| c.id == url) {
             Some(existing) => existing.clone(),
@@ -773,16 +820,34 @@ fn new_id(prefix: &str) -> String {
 
 /// `sewana open` options.
 #[derive(Debug, Default, Clone, clap::Args)]
+#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch"]))]
 pub struct OpenArgs {
     /// Connect to the agent at this URL (added to your agents if new).
     #[arg(long)]
     pub connect: Option<String>,
+    /// Have the app start this agent, e.g. `examples/langgraph_chat/agent.py:graph`, so no
+    /// separate `sewana serve` is needed. It stops when the app quits.
+    #[arg(long, value_name = "FILE.py:NAME|MODULE:NAME")]
+    pub launch: Option<String>,
+    /// The agent's uv project (default: the nearest folder above the file with a pyproject.toml).
+    #[arg(long, requires = "launch")]
+    pub project: Option<std::path::PathBuf>,
     /// Send this message as soon as the window opens (handy for demos and scripted checks).
-    #[arg(long, requires = "connect")]
+    #[arg(long, requires = "agent")]
     pub send: Option<String>,
 }
 
 pub fn run(args: OpenArgs) -> anyhow::Result<()> {
+    // Resolve --launch before any window opens, so a typo fails here with a clear message.
+    let launch = match &args.launch {
+        Some(target) => {
+            let cwd = std::env::current_dir()?;
+            let (target, project) = crate::connections::resolve_launch(target, args.project.clone(), &cwd)
+                .map_err(|e| anyhow::anyhow!("--launch {e}"))?;
+            Some(Connection::launch(target, project, None))
+        }
+        None => None,
+    };
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         let options = WindowOptions {
@@ -796,6 +861,9 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
                 let mut workspace = Workspace::new(window, cx);
                 if let Some(url) = &args.connect {
                     workspace.connect_url(url, cx);
+                }
+                if let Some(connection) = &launch {
+                    workspace.add_connection(connection.clone(), cx);
                 }
                 if let Some(text) = &args.send {
                     workspace.send(text.clone(), cx);
@@ -812,6 +880,14 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
