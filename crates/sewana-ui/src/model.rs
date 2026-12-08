@@ -102,6 +102,19 @@ pub struct RowLayout {
 }
 
 impl RowLayout {
+    /// Space below row `ix`, in pixels: none inside a split answer, tight between the
+    /// steps of one turn (tool calls, subagents, reasoning), roomier between messages.
+    pub fn spacing_after(&self, ix: usize) -> f32 {
+        let step = |row: &Row| matches!(row, Row::ToolCall(_) | Row::Subagent(_) | Row::Reasoning(_));
+        match (self.rows.get(ix), self.rows.get(ix + 1)) {
+            (_, None) | (None, _) => 0.,
+            (_, Some(Row::MessagePart(..))) => 0.,
+            (Some(cur), Some(next)) if step(cur) && (step(next) || matches!(next, Row::Working)) => 8.,
+            (_, Some(Row::Message(_))) => 24.,
+            _ => 16.,
+        }
+    }
+
     pub fn build(thread: &Thread) -> Self {
         let mut rows = Vec::new();
         let mut seen_tools = std::collections::HashSet::new();
@@ -233,6 +246,22 @@ fn streaming_text(thread: &Thread) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spacing_depends_on_the_next_row() {
+        let rows = vec![
+            Row::Message("u".into()),
+            Row::Message("a".into()),
+            Row::MessagePart("a".into(), 1),
+            Row::ToolCall("c1".into()),
+            Row::ToolCall("c2".into()),
+            Row::Subagent("s".into()),
+            Row::Message("u2".into()),
+        ];
+        let layout = RowLayout { rows, ..Default::default() };
+        let gaps: Vec<f32> = (0..layout.len()).map(|ix| layout.spacing_after(ix)).collect();
+        assert_eq!(gaps, vec![24., 0., 16., 8., 8., 24., 0.]);
+    }
+
     use super::*;
 
     #[test]

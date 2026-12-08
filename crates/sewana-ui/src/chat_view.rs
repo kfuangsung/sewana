@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Window,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
@@ -212,6 +212,10 @@ impl ChatView {
             let new_len = new_layout.len();
             self.scroller.update(cx, |scroller, cx| {
                 scroller.splice(common..old_len, new_len - common, cx);
+                if common > 0 {
+                    // Its spacing depends on the row after it, which changed.
+                    scroller.remeasure_items(common - 1..common, cx);
+                }
             });
         }
         self.layout = new_layout;
@@ -265,7 +269,8 @@ impl ChatView {
                 .child("Working…")
                 .into_any_element(),
         };
-        div().w_full().max_w(px(860.)).mx_auto().px_4().py_1().child(body).into_any_element()
+        let gap = self.layout.spacing_after(ix);
+        div().w_full().max_w(px(860.)).mx_auto().px_4().pb(px(gap)).child(body).into_any_element()
     }
 
     fn render_message(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -645,6 +650,8 @@ impl Render for ChatView {
                 .map(|view| view.update(cx, |this, cx| this.render_row(ix, window, cx)))
                 .unwrap_or_else(|| div().into_any_element())
         })
+        // Rows space themselves (see RowLayout::spacing_after).
+        .with_row_style(StyleRefinement::default().pb_0())
         .size_full();
 
         let header = h_flex()

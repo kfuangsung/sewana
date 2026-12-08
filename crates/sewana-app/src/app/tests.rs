@@ -72,28 +72,19 @@ fn workspace(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace
 
 /// Push a run's events (and the end of the stream) as the transport would.
 fn stream(client: &FakeClient, run: usize, events: &[Event]) {
+    push(client, run, events, true);
+}
+
+/// Push a run's events; `done` also ends the stream (leave it open to show a live run).
+fn push(client: &FakeClient, run: usize, events: &[Event], done: bool) {
     let runs = client.runs.borrow();
     let tx = &runs[run].1;
     for event in events {
         tx.try_send(RunUpdate::Event(event.clone())).expect("send");
     }
-    tx.try_send(RunUpdate::Done).expect("done");
-}
-
-/// Show a finished conversation as if it had streamed (user message + golden events).
-fn load_conversation(
-    ws: &mut Workspace,
-    user: &str,
-    events: &[Event],
-    cx: &mut gpui_kit::Context<Workspace>,
-) {
-    let model = ws.model().clone();
-    model.update(cx, |model, cx| {
-        model.add_user_message("user-1".into(), user.into(), cx);
-        let batch: Vec<_> =
-            events.iter().enumerate().map(|(i, e)| (e.clone(), Some(1_000 + 40 * i as u64))).collect();
-        model.apply_batch(&batch, cx);
-    });
+    if done {
+        tx.try_send(RunUpdate::Done).expect("done");
+    }
 }
 
 #[gpui_kit::test]
@@ -281,23 +272,38 @@ fn screenshots() {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
         });
+        let client = Rc::new(FakeClient::default());
+        let slot = Rc::new(RefCell::new(None));
+        let (c, ws_slot) = (client.clone(), slot.clone());
         let handle = cx
-            .open_window(size(px(1280.), px(820.)), |window, cx| {
-                let ws = cx.new(|cx| {
-                    let mut ws = workspace(window, cx);
-                    if dark {
-                        super::apply_theme(crate::settings::ThemeChoice::Dark, window, cx);
-                    }
-                    load_conversation(&mut ws, user, &events, cx);
-                    if files_tab(name) {
-                        ws.panel.update(cx, |panel, cx| panel.select(sewana_ui::PanelTab::Files, cx));
-                    }
-                    ws
-                });
+            .open_window(size(px(1280.), px(820.)), move |window, cx| {
+                let ws = cx.new(|cx| workspace_with(c, window, cx));
+                if dark {
+                    super::apply_theme(crate::settings::ThemeChoice::Dark, window, cx);
+                }
+                *ws_slot.borrow_mut() = Some(ws.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
             })
             .expect("headless window");
+        let ws = slot.borrow_mut().take().expect("workspace");
+
+        // Send for real (thread created, titled, saved), then stream the agent's reply.
+        cx.update(|cx| ws.update(cx, |ws, cx| ws.send(user.into(), cx)));
+        let (thread_id, run_id) = {
+            let runs = client.runs.borrow();
+            (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+        };
+        let events: Vec<Event> = events.into_iter().map(|e| retarget(e, &thread_id, &run_id)).collect();
+        let finished = events.iter().any(|e| matches!(e, Event::RunFinished { .. } | Event::RunError { .. }));
+        push(&client, 0, &events, finished);
         cx.run_until_parked();
+        if files_tab(name) {
+            cx.update(|cx| {
+                let panel = ws.read(cx).panel.clone();
+                panel.update(cx, |panel, cx| panel.select(sewana_ui::PanelTab::Files, cx));
+            });
+            cx.run_until_parked();
+        }
         let image = cx.capture_screenshot(handle.into()).expect("screenshot");
         let path = out.join(format!("{name}.png"));
         image.save(&path).expect("save png");
