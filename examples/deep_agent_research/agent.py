@@ -41,9 +41,18 @@ SCRIPT = [
                 "name": "write_todos",
                 "args": {
                     "todos": [
-                        {"content": "Look into the history of Bangkok's canals", "status": "in_progress"},
-                        {"content": "Find out how the canals are used today", "status": "pending"},
-                        {"content": "Write the report to /report.md", "status": "pending"},
+                        {
+                            "content": "Look into the history of Bangkok's canals",
+                            "status": "in_progress",
+                        },
+                        {
+                            "content": "Find out how the canals are used today",
+                            "status": "pending",
+                        },
+                        {
+                            "content": "Write the report to /report.md",
+                            "status": "pending",
+                        },
                     ]
                 },
             }
@@ -60,17 +69,28 @@ SCRIPT = [
             }
         ]
     },
-    {"text": "Canals were Bangkok's main transport in the 19th century, which earned it the name "
-     "'Venice of the East'. Most were filled in for roads during the 20th century."},
+    {
+        "text": "Canals were Bangkok's main transport in the 19th century, which earned it the name "
+        "'Venice of the East'. Most were filled in for roads during the 20th century."
+    },
     {
         "tool_calls": [
             {
                 "name": "write_todos",
                 "args": {
                     "todos": [
-                        {"content": "Look into the history of Bangkok's canals", "status": "completed"},
-                        {"content": "Find out how the canals are used today", "status": "in_progress"},
-                        {"content": "Write the report to /report.md", "status": "pending"},
+                        {
+                            "content": "Look into the history of Bangkok's canals",
+                            "status": "completed",
+                        },
+                        {
+                            "content": "Find out how the canals are used today",
+                            "status": "in_progress",
+                        },
+                        {
+                            "content": "Write the report to /report.md",
+                            "status": "pending",
+                        },
                     ]
                 },
             }
@@ -87,25 +107,50 @@ SCRIPT = [
             }
         ]
     },
-    {"text": "Khlong Saen Saep runs a commuter boat service; Thonburi's canals keep floating "
-     "markets and stilt-house neighbourhoods alive."},
-    {"tool_calls": [{"name": "write_file", "args": {"file_path": "/report.md", "content": REPORT}}]},
+    {
+        "text": "Khlong Saen Saep runs a commuter boat service; Thonburi's canals keep floating "
+        "markets and stilt-house neighbourhoods alive."
+    },
+    {
+        "tool_calls": [
+            {
+                "name": "write_file",
+                "args": {"file_path": "/report.md", "content": REPORT},
+            }
+        ]
+    },
     {
         "tool_calls": [
             {
                 "name": "write_todos",
                 "args": {
                     "todos": [
-                        {"content": "Look into the history of Bangkok's canals", "status": "completed"},
-                        {"content": "Find out how the canals are used today", "status": "completed"},
-                        {"content": "Write the report to /report.md", "status": "completed"},
+                        {
+                            "content": "Look into the history of Bangkok's canals",
+                            "status": "completed",
+                        },
+                        {
+                            "content": "Find out how the canals are used today",
+                            "status": "completed",
+                        },
+                        {
+                            "content": "Write the report to /report.md",
+                            "status": "completed",
+                        },
                     ]
                 },
             }
         ]
     },
-    {"text": "Done. Two subagents covered the **history** and **present-day use** of Bangkok's "
-     "canals; the full report is in `/report.md` (see the Files panel)."},
+    {
+        "text": "Two subagents covered the **history** and the **present-day use** of "
+        "Bangkok's canals (*khlong*).\n\n"
+        "| Then | Now |\n"
+        "| --- | --- |\n"
+        '| The city\'s main streets: the "Venice of the East" | Commuter boats on Khlong Saen Saep |\n'
+        "| Most filled in for roads in the 20th century | Floating markets and stilt houses in Thonburi |\n\n"
+        "The full report is in `/report.md` (see the **Files** panel)."
+    },
 ]
 
 

@@ -143,6 +143,12 @@ impl ChatView {
         composer.update(cx, |state, cx| state.focus(window, cx));
     }
 
+    /// Replace the text in the composer of `chat` (e.g. to prefill a draft); nothing is sent.
+    pub fn set_draft(chat: &Entity<ChatView>, text: &str, window: &mut Window, cx: &mut App) {
+        let composer = chat.read(cx).composer.clone();
+        composer.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         if text.is_empty() || !self.connected || self.model.read(cx).thread.is_running() {

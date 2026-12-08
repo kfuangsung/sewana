@@ -7,6 +7,11 @@ no browser, no Electron.
 
 *Sewana* means both "keeping company with the wise" (Pali *sevanā*) and "a discussion" (modern Thai).
 
+![Sewana running a Deep Agents researcher: the plan ticks off, two subagents report back, a report file appears in the Files panel and the answer streams in with a table](docs/assets/demo.gif)
+
+<sub>A [Deep Agents example](examples/deep_agent_research) run with its scripted model, rendered
+offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gif.sh).</sub>
+
 ## Quick start
 
 Serve any supported agent with one call:
