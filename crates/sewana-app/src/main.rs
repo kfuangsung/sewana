@@ -3,6 +3,7 @@
 // Shared with the GUI; the headless build only uses part of them.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 mod connections;
+mod forward;
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 mod settings;
 mod tail;
@@ -15,7 +16,13 @@ mod launcher;
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "sewana", version, about = "A native desktop client for AG-UI agents")]
+#[command(
+    name = "sewana",
+    version,
+    about = "A native desktop client for AG-UI agents",
+    after_help = "Serving an agent (`sewana serve app.py:agent`, `sewana info`) comes from the Python \
+                  package (pip install sewana); this command hands those to it."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -40,6 +47,10 @@ fn main() -> anyhow::Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = forward::python_command(&args) {
+        std::process::exit(code);
+    }
     let cli = Cli::parse();
     match cli.command {
         Some(Command::Tail(args)) => tail::run(args),
