@@ -53,7 +53,8 @@ itself over stdio. To see the raw stream: `sewana tail http://127.0.0.1:8000/ -m
 | [`conformance/`](conformance) | Scenarios and recorded golden event streams, shared by both test suites. |
 | [`examples/`](examples) | Runnable agents per framework (offline by default, real models via `SEWANA_MODEL`). |
 
-Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
+Documentation: **https://kfuangsung.github.io/sewana/** (quick start, a guide per framework,
+the app, embedding the components). Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
 [docs/decisions](docs/decisions); contributor setup is in [docs/development.md](docs/development.md).
 
 ## License

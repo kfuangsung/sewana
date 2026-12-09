@@ -22,21 +22,26 @@ what was detected. Add `--token` (or set
 
 ## 2. Open the app
 
-Build it from source (a release installer is planned):
+Download it from [Releases](https://github.com/kfuangsung/sewana/releases): an AppImage or
+tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), a zip for Windows. The builds
+are not signed yet, so macOS and Windows warn the first time you open them. Or build it with
+`cargo install sewana-app` (on Linux this needs a few `-dev` packages; see
+[Development](development.md)). Then connect to the agent:
 
 ```sh
-git clone https://github.com/kfuangsung/sewana && cd sewana
-cargo run --release -p sewana-app -- open --connect http://127.0.0.1:8000/
+sewana open --connect http://127.0.0.1:8000/
 ```
-
-On Linux the build needs a few `-dev` packages; see [Development](development.md).
 
 Or skip step 1 and let the app start the agent itself (one command; the agent stops
 when you quit):
 
 ```sh
-cargo run --release -p sewana-app -- open --launch examples/langgraph_chat/agent.py:graph
+sewana open --launch my_agent.py:graph
 ```
+
+Both the app and the Python package install a `sewana` command. Each hands the other's
+subcommands over (`open` and `tail` belong to the app, `serve` and `info` to Python), so these
+work whichever one comes first on PATH.
 
 `--launch` finds the agent's uv project (the nearest `pyproject.toml` above the file);
 pass `--project DIR` to choose another. The same is available in the app under

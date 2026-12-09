@@ -1,9 +1,19 @@
 name: docs
 
+# Builds the mdBook on every PR; on main it also publishes it to GitHub Pages
+# (https://kfuangsung.github.io/sewana/).
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   book:
@@ -14,7 +24,20 @@ jobs:
         with:
           tool: mdbook@0.5.4
       - run: mdbook build docs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: book
           path: target/book
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: book
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
