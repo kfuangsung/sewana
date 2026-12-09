@@ -24,6 +24,10 @@ pub struct TailArgs {
     /// Send this RunAgentInput JSON file instead of a message.
     #[arg(long, conflicts_with = "message")]
     pub input: Option<PathBuf>,
+    /// Follow-up message, sent as a new run on the same thread once the previous run
+    /// finishes, with the history the app would send. Repeat for more turns.
+    #[arg(long, value_name = "MESSAGE")]
+    pub then: Vec<String>,
     /// Bearer token (default: $SEWANA_TOKEN).
     #[arg(long, env = "SEWANA_TOKEN")]
     pub token: Option<String>,
@@ -45,28 +49,58 @@ pub fn run(args: TailArgs) -> anyhow::Result<()> {
         }
         (None, None) => bail!("give a URL or --stdio"),
     };
+    let mut thread;
     let input = match &args.input {
         Some(path) => {
             let text =
                 std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            serde_json::from_str::<RunAgentInput>(&text).context("parsing RunAgentInput")?
+            let input = serde_json::from_str::<RunAgentInput>(&text).context("parsing RunAgentInput")?;
+            thread = Thread::new(input.thread_id.clone());
+            input
         }
-        None => RunAgentInput::new(
-            format!("tail-{}", uuid::Uuid::new_v4()),
-            format!("run-{}", uuid::Uuid::new_v4()),
-            vec![Message::user(format!("user-{}", uuid::Uuid::new_v4()), args.message.clone())],
-        ),
+        None => {
+            let user_id = format!("user-{}", uuid::Uuid::new_v4());
+            let input = RunAgentInput::new(
+                format!("tail-{}", uuid::Uuid::new_v4()),
+                format!("run-{}", uuid::Uuid::new_v4()),
+                vec![Message::user(user_id.clone(), args.message.clone())],
+            );
+            thread = Thread::new(input.thread_id.clone());
+            thread.add_user_message(user_id, args.message.clone());
+            input
+        }
     };
 
     let transport = Transport::new()?;
-    let mut thread = Thread::new(input.thread_id.clone());
-    if args.input.is_none() {
-        thread.add_user_message("user", args.message.clone());
+    let mut result = run_once(&transport, &endpoint, input, &mut thread, &args);
+    for message in &args.then {
+        if result.is_err() {
+            break;
+        }
+        thread.add_user_message(format!("user-{}", uuid::Uuid::new_v4()), message.clone());
+        let input = thread.next_input(format!("run-{}", uuid::Uuid::new_v4()), Vec::new(), Vec::new());
+        result = run_once(&transport, &endpoint, input, &mut thread, &args);
     }
+    if args.transcript {
+        println!("\n{}", thread.transcript());
+    }
+    for issue in &thread.issues {
+        eprintln!("protocol issue #{} {}: {}", issue.seq, issue.event_type, issue.message);
+    }
+    result
+}
+
+/// Runs the agent once, printing events and folding them into `thread`.
+fn run_once(
+    transport: &Transport,
+    endpoint: &AgentEndpoint,
+    input: RunAgentInput,
+    thread: &mut Thread,
+    args: &TailArgs,
+) -> anyhow::Result<()> {
     eprintln!("→ {} (thread {}, run {})", endpoint.describe(), input.thread_id, input.run_id);
-    let run = transport.run(&endpoint, input);
+    let run = transport.run(endpoint, input);
     let stdout = std::io::stdout();
-    let mut failed = None;
     while let Ok(update) = run.updates.recv_blocking() {
         match update {
             RunUpdate::Event(event) => {
@@ -80,23 +114,11 @@ pub fn run(args: TailArgs) -> anyhow::Result<()> {
                 thread.apply_at(&event, Some(now_ms()));
             }
             RunUpdate::Warning(w) => eprintln!("warning: {w}"),
-            RunUpdate::Failed(e) => {
-                failed = Some(e);
-                break;
-            }
+            RunUpdate::Failed(e) => bail!("{e}"),
             RunUpdate::Done => break,
         }
     }
-    if args.transcript {
-        println!("\n{}", thread.transcript());
-    }
-    for issue in &thread.issues {
-        eprintln!("protocol issue #{} {}: {}", issue.seq, issue.event_type, issue.message);
-    }
-    match failed {
-        Some(e) => bail!("{e}"),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 pub fn now_ms() -> u64 {

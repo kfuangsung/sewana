@@ -269,6 +269,7 @@ impl SidePanel {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .line_clamp(3)
+                            .text_ellipsis()
                             .child(SharedString::from(d))
                     }))
                     .child(div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(
