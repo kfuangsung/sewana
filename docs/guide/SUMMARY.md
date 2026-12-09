@@ -12,6 +12,7 @@
 - [Using the app](app.md)
 - [Examples](examples.md)
 - [Embedding the components](embedding.md)
+- [API reference](api.md)
 - [Protocol support](protocol.md)
   - [Capability matrix](capabilities.md)
 

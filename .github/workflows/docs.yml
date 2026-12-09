@@ -24,6 +24,20 @@ jobs:
         with:
           tool: mdbook@0.5.4
       - run: mdbook build docs
+      # The Python API reference, from docstrings, at /python/. pdoc imports every adapter,
+      # so all framework extras are installed (CrewAI and LlamaIndex need Python < 3.14).
+      - uses: astral-sh/setup-uv@v6
+      - name: Python API reference
+        working-directory: python/sewana
+        env:
+          CREWAI_DISABLE_TELEMETRY: "true"
+        run: |
+          uv sync --python 3.13 --all-extras
+          uv run --with pdoc pdoc sewana sewana.adapters sewana.transports sewana.testing \
+            '!sewana.adapters._asgi' '!sewana.testing.agents' \
+            --docformat markdown --footer-text "sewana $(uv run python -c 'import sewana; print(sewana.__version__)')" \
+            -e sewana=https://github.com/kfuangsung/sewana/blob/main/python/sewana/src/sewana/ \
+            -o ../../target/book/python
       - uses: actions/upload-pages-artifact@v3
         with:
           path: target/book
