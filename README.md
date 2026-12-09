@@ -54,7 +54,8 @@ itself over stdio. To see the raw stream: `sewana tail http://127.0.0.1:8000/ -m
 | [`examples/`](examples) | Runnable agents per framework (offline by default, real models via `SEWANA_MODEL`). |
 
 Documentation: **https://kfuangsung.github.io/sewana/** (quick start, a guide per framework,
-the app, embedding the components). Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
+the app, embedding the components). API reference: the crates on [docs.rs](https://docs.rs/sewana-ui) and the
+[Python API](https://kfuangsung.github.io/sewana/python/sewana.html). Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
 [docs/decisions](docs/decisions); contributor setup is in [docs/development.md](docs/development.md).
 
 ## License
