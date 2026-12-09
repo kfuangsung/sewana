@@ -4,12 +4,20 @@ use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, SharedString, Styled,
     component::{ActiveTheme, StyledExt, h_flex, v_flex},
     div,
+    prelude::FluentBuilder,
 };
 use sewana_store::{RunStatus, Stamp, Thread};
 
 fn duration(start: &Stamp, end: Option<&Stamp>) -> Option<String> {
     let ms = end?.at_ms?.checked_sub(start.at_ms?)?;
     Some(if ms < 1000 { format!("{ms} ms") } else { format!("{:.1} s", ms as f64 / 1000.0) })
+}
+
+/// LangChain names a middleware hook's graph node `<Middleware>.<hook>`, e.g.
+/// `TodoListMiddleware.after_model`. Real Deep Agents runs emit several per model call, all
+/// near-instant plumbing, so the timeline leaves them out.
+fn is_middleware_step(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(owner, hook)| owner.ends_with("Middleware") && !hook.is_empty())
 }
 
 pub fn render(thread: &Thread, cx: &App) -> AnyElement {
@@ -39,11 +47,12 @@ pub fn render(thread: &Thread, cx: &App) -> AnyElement {
                             duration(&run.started, run.finished.as_ref()).unwrap_or_default(),
                         ))),
                 )
-                .children(run.steps.iter().map(|step| {
+                .children(run.steps.iter().filter(|step| !is_middleware_step(&step.name)).map(|step| {
                     row(
                         format!("step {}", step.name),
                         duration(&step.started, step.finished.as_ref()),
                         theme.muted_foreground,
+                        step.subagent_run_id.is_some(),
                     )
                 }))
                 .children(calls.iter().map(|call| {
@@ -51,6 +60,7 @@ pub fn render(thread: &Thread, cx: &App) -> AnyElement {
                         format!("tool {}", call.name),
                         duration(&call.started, call.finished.as_ref()),
                         theme.foreground,
+                        call.subagent_run_id.is_some(),
                     )
                 }))
                 .children((tokens > 0).then(|| {
@@ -63,12 +73,29 @@ pub fn render(thread: &Thread, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn row(label: String, took: Option<String>, color: gpui_kit::Hsla) -> impl IntoElement {
+/// One timeline line; subagent work is indented under the run's own.
+fn row(label: String, took: Option<String>, color: gpui_kit::Hsla, nested: bool) -> impl IntoElement {
     h_flex()
-        .pl_3()
+        .map(|el| if nested { el.pl_6() } else { el.pl_3() })
         .gap_2()
         .text_xs()
         .text_color(color)
         .child(div().flex_1().truncate().child(SharedString::from(label)))
         .child(SharedString::from(took.unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_middleware_step;
+
+    #[test]
+    fn middleware_steps_are_recognised() {
+        assert!(is_middleware_step("TodoListMiddleware.after_model"));
+        assert!(is_middleware_step("PatchToolCallsMiddleware.before_agent"));
+        assert!(is_middleware_step("_ParentNotifierMiddleware.after_agent"));
+        assert!(!is_middleware_step("model"));
+        assert!(!is_middleware_step("tools"));
+        assert!(!is_middleware_step("fetch.docs"));
+        assert!(!is_middleware_step("Middleware"));
+    }
 }
