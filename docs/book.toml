@@ -11,3 +11,4 @@ build-dir = "../target/book"
 [output.html]
 git-repository-url = "https://github.com/kfuangsung/sewana"
 edit-url-template = "https://github.com/kfuangsung/sewana/edit/main/docs/{path}"
+site-url = "/sewana/"
