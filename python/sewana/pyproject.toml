@@ -18,6 +18,12 @@ dependencies = [
     "uvicorn>=0.30",
 ]
 
+[project.urls]
+Homepage = "https://github.com/kfuangsung/sewana"
+Repository = "https://github.com/kfuangsung/sewana"
+Issues = "https://github.com/kfuangsung/sewana/issues"
+Changelog = "https://github.com/kfuangsung/sewana/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 langgraph = ["ag-ui-langgraph>=0.1,<0.2", "langgraph>=1.0", "langchain>=1.0"]
 deepagents = ["sewana[langgraph]", "deepagents>=0.7"]

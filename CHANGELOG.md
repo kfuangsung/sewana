@@ -3,7 +3,7 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-09)
 
 First release.
 
@@ -21,7 +21,11 @@ First release.
 - `sewana open --launch agent.py:graph` starts the agent and the app in one command.
 - An agent that cannot be reached is reported when you connect, with the cause
   ("nothing is listening at URL; is the agent running?").
-- `sewana tail` prints an agent's live AG-UI stream and needs no GUI.
+- `sewana tail` prints an agent's live AG-UI stream and needs no GUI; `--then` sends
+  follow-up turns with the history the app would send.
+- The Timeline leaves out LangChain middleware hook steps and indents subagent work.
+- The app and the Python package both install a `sewana` command. Whichever comes first
+  on PATH hands the other's subcommands (`serve`, `info` / `open`, `tail`) to the other.
 
 ### Crates
 - `sewana-core`: AG-UI 1.0 types and JSON Patch state deltas.
@@ -37,5 +41,7 @@ First release.
 - `sewana.testing`: scripted models and the conformance scenarios.
 
 ### Known limits
+- The desktop builds are not signed yet: macOS Gatekeeper and Windows SmartScreen warn
+  on first launch.
 - CrewAI `@human_feedback` and LlamaIndex interrupts are not wired yet.
 - CrewAI and LlamaIndex need Python 3.11 to 3.13.

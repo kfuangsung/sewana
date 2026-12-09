@@ -4,6 +4,9 @@ sewana serve module:agent            # import ``agent`` from an importable modul
 sewana serve path/to/file.py:agent   # or from a file
 sewana serve app.py:agent -t stdio
 sewana info module:agent             # print the detected framework and exit
+
+The desktop app installs a ``sewana`` command too (``open``, ``tail``). Whichever comes first
+on PATH hands the other's subcommands to the other one.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import importlib
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -46,10 +50,71 @@ def load_object(spec: str) -> Any:
     return obj
 
 
+#: Subcommands that belong to the desktop app.
+APP_COMMANDS = ("open", "tail")
+#: Set on a forwarded call; a forwarded call never forwards again.
+FORWARDED_ENV = "SEWANA_FORWARDED"
+RELEASES_URL = "https://github.com/kfuangsung/sewana/releases"
+
+
+def find_other(path: str, me: Path | None) -> Path | None:
+    """The first ``sewana`` executable on ``path`` (a PATH string) that is not ``me``."""
+    names = ("sewana.exe", "sewana") if os.name == "nt" else ("sewana",)
+    mine: set[Path] = set()
+    if me is not None:
+        mine = {me.resolve(), me.with_name(me.name + ".exe").resolve()}
+    for directory in path.split(os.pathsep):
+        if not directory:
+            continue
+        for name in names:
+            candidate = Path(directory) / name
+            if (
+                candidate.is_file()
+                and os.access(candidate, os.X_OK)
+                and candidate.resolve() not in mine
+            ):
+                return candidate
+    return None
+
+
+def forward_to_app(argv: list[str], me: Path | None) -> int | None:
+    """Run the desktop app for its subcommands (and for a bare ``sewana``).
+
+    Returns its exit code, or ``None`` when the command is ours.
+    """
+    if argv and argv[0] not in APP_COMMANDS:
+        return None
+    app = None
+    if not os.environ.get(FORWARDED_ENV):
+        app = find_other(os.environ.get("PATH", ""), me)
+    if app is None:
+        if not argv:
+            return None  # let argparse print the usage
+        print(
+            f"`sewana {argv[0]}` is the Sewana desktop app, which is not on PATH.\n"
+            f"Download it from {RELEASES_URL} or run: cargo install sewana-app",
+            file=sys.stderr,
+        )
+        return 2
+    return subprocess.run(
+        [str(app), *argv], check=False, env={**os.environ, FORWARDED_ENV: "1"}
+    ).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     from sewana import __version__
 
-    parser = argparse.ArgumentParser(prog="sewana", description="Serve AG-UI agents to Sewana.")
+    if argv is None:
+        argv = sys.argv[1:]
+        code = forward_to_app(argv, Path(sys.argv[0]))
+        if code is not None:
+            return code
+
+    parser = argparse.ArgumentParser(
+        prog="sewana",
+        description="Serve AG-UI agents to Sewana.",
+        epilog="`sewana open` and `sewana tail` run the Sewana desktop app.",
+    )
     parser.add_argument("--version", action="version", version=f"sewana {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 

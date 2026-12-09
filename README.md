@@ -12,6 +12,19 @@ no browser, no Electron.
 <sub>A [Deep Agents example](examples/deep_agent_research) run with its scripted model, rendered
 offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gif.sh).</sub>
 
+## Install
+
+- **Desktop app**: download it from [Releases](https://github.com/kfuangsung/sewana/releases):
+  an AppImage or tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), a zip for
+  Windows. The builds are not signed yet, so macOS and Windows warn on first launch.
+  Or build it: `cargo install sewana-app` (Linux needs a few dev packages, see
+  [docs/development.md](docs/development.md)).
+- **Python bridge**, next to your agent: `pip install "sewana[langgraph]"` (extras:
+  `langgraph`, `deepagents`, `pydantic-ai`, `crewai`, `llamaindex`, `all`).
+
+Both install a `sewana` command; each hands the other's subcommands over, so `sewana serve`
+and `sewana open` work whichever comes first on PATH.
+
 ## Quick start
 
 Serve any supported agent with one call:
