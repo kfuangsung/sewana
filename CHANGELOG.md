@@ -5,10 +5,6 @@ version numbers.
 
 ## Unreleased
 
-- `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
-  so a fresh install of 0.1.0 could not complete a run.
-- `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
-  it no longer names the agent.
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
@@ -17,6 +13,15 @@ version numbers.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
   The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
   for other AG-UI clients, hanging up still cancels the run.
+
+## 0.1.1 (2026-12-28)
+
+Fixes for the Python package. The app and the crates are unchanged.
+
+- `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
+  so a fresh install of 0.1.0 could not complete a run.
+- `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
+  it no longer names the agent.
 
 ## 0.1.0 (2026-12-09)
 
