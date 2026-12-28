@@ -12,10 +12,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          # CrewAI and LlamaIndex do not support 3.14 yet; their extras skip it.
+          python-version: "3.13"
       - name: Latest framework and adapter releases
         run: uv sync --project python/sewana --all-extras --upgrade
       - name: Versions under test
-        run: uv pip list --project python/sewana | grep -Ei 'ag-ui|langgraph|langchain|deepagents|pydantic-ai|crewai|llama-index'
+        # `uv pip list --project` lists the system Python, so ask the project's own.
+        run: |
+          uv run --project python/sewana python - <<'EOF'
+          from importlib.metadata import version
+
+          for package in (
+              "ag-ui-protocol", "ag-ui-langgraph", "langgraph", "langchain", "deepagents",
+              "pydantic-ai-slim", "ag-ui-crewai", "crewai", "llama-index-protocols-ag-ui",
+              "llama-index-core", "pydantic",
+          ):
+              print(package, version(package))  # fails if an extra was skipped
+          EOF
       - run: uv run --project python/sewana pytest -q python/sewana/tests
       - name: Goldens unchanged under the latest releases
         run: uv run --project python/sewana python scripts/record_golden.py --check
