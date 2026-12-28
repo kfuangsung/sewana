@@ -23,8 +23,8 @@ what was detected. Add `--token` (or set
 ## 2. Open the app
 
 Download it from [Releases](https://github.com/kfuangsung/sewana/releases): an AppImage or
-tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), a zip for Windows. The builds
-are not signed yet, so macOS and Windows warn the first time you open them. Or build it with
+tarball for Linux, a zip for Windows. The builds
+are not signed yet, so Windows warns the first time you open the app. Or build it with
 `cargo install sewana-app` (on Linux this needs a few `-dev` packages; see
 [Development](development.md)). Then connect to the agent:
 

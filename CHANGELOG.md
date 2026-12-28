@@ -8,6 +8,8 @@ version numbers.
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
+- There are no macOS builds any more, and macOS is no longer tested. 0.1.0 is the last version
+  with one.
 - Quiet runs stay connected: the server sends a keep-alive every 15 seconds, so proxies and
   the app's own 5-minute limit no longer cut off an agent that is thinking.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
