@@ -15,8 +15,8 @@ Run agents in the cloud and use them from your desktop, plus a built-in demo.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
   The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
   for other AG-UI clients, hanging up still cancels the run.
-- Bearer tokens move from `settings.json` to the system keychain (macOS Keychain, Windows
-  Credential Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
+- Bearer tokens move from `settings.json` to the system keychain (Windows Credential
+  Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
   a keychain they stay in the file, which only your user can now read.
 - A deployment guide and example: a container for any host, Docker Compose with HTTPS, and
   LangGraph memory in Postgres.
