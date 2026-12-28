@@ -1,0 +1,20 @@
+name: container
+
+# The deployment example (examples/deploy), built with this checkout's sewana and run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "examples/deploy/**"
+      - "python/sewana/**"
+      - "scripts/test-container.sh"
+      - ".github/workflows/container.yml"
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: scripts/test-container.sh --postgres

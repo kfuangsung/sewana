@@ -21,6 +21,7 @@ import hmac
 import html
 import sys
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from ag_ui.core import RunAgentInput
@@ -68,10 +69,15 @@ def _auth_dependency(token: str | None):
 def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None = None) -> APIRouter:
     """Routes at ``path`` (the run endpoint), ``{path}/health`` and ``{path}/info``."""
     base = "/" + path.strip("/") if path.strip("/") else ""
-    router = APIRouter()
-    auth = [Depends(_auth_dependency(token))]
-
     hub = RunHub()
+
+    @asynccontextmanager
+    async def lifespan(_: Any):
+        yield
+        await hub.close()
+
+    router = APIRouter(lifespan=lifespan)
+    auth = [Depends(_auth_dependency(token))]
 
     def stream(
         live: LiveRun, on_close: Callable[[], None], *, after: int = 0, resumable: bool = False
@@ -97,9 +103,9 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
         events = guarded_run(adapter, run_input)
         if sewana_resumable != "1":
             # Hanging up is how a plain AG-UI client cancels.
-            live = LiveRun(events)
+            live = hub.start(events, resumable=False)
             return stream(live, live.cancel)
-        live = hub.start(events)
+        live = hub.start(events, resumable=True)
         return stream(live, hub.attach(live), resumable=True)
 
     @router.get(f"{base}/runs/{{run_id}}", dependencies=auth)
@@ -200,5 +206,11 @@ def run_http(
         banner(adapter, host=host, port=port, path=path, token=token), file=sys.stderr, flush=True
     )
     uvicorn.run(
-        create_app(adapter, path=path, token=token), host=host, port=port, log_level=log_level
+        create_app(adapter, path=path, token=token),
+        host=host,
+        port=port,
+        log_level=log_level,
+        # Hosts stop a container about 10 seconds after asking it to exit; open streams
+        # would otherwise hold the server until then.
+        timeout_graceful_shutdown=4,
     )

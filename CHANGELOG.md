@@ -16,6 +16,10 @@ version numbers.
 - Bearer tokens move from `settings.json` to the system keychain (macOS Keychain, Windows
   Credential Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
   a keychain they stay in the file, which only your user can now read.
+- A deployment guide and example: a container for any host, Docker Compose with HTTPS, and
+  LangGraph memory in Postgres.
+- `sewana serve` stops within a few seconds when asked to, even with a run in progress, and lets the agent
+  clean up.
 
 ## 0.1.1 (2026-12-28)
 

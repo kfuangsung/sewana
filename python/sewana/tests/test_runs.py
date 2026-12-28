@@ -169,3 +169,25 @@ async def test_plain_clients_see_plain_sse():
     async with served(agent) as client:
         r = await client.post("/", json=run_input())
         assert "Sewana-Run" not in r.headers and "id:" not in r.text
+
+
+@pytest.mark.parametrize("headers", [{}, RESUMABLE])
+async def test_server_shutdown_lets_the_agent_clean_up(headers, quick_keep_alive):
+    agent = Paced()
+    app = create_app(agent)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        config = uvicorn.Config(app, log_level="critical", timeout_graceful_shutdown=1)
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        async with (
+            httpx.AsyncClient(base_url=url, timeout=10) as client,
+            client.stream("POST", "/", json=run_input(), headers=headers) as r,
+        ):
+            await read_until(r.aiter_lines(), "RUN_STARTED")
+            server.should_exit = True
+            await asyncio.wait_for(task, 10)
+            # Already done when the server is gone: the process may exit right after.
+            assert agent.outcome.done() and agent.outcome.result() == "CancelledError"

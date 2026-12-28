@@ -125,6 +125,8 @@ Please read this before using Sewana with anything important.
 ## More ways to use it
 
 - **Start the agent and the app together:** `sewana open --launch agent.py:graph`
+- **Run the agent on a server** and connect from your desktop: see the
+  [deployment guide](docs/guide/deploy.md) (needs version 0.2)
 - **Watch the raw event stream, no window needed:**
   `sewana tail http://127.0.0.1:8000/ -m "Hello"`
 - **Build the app from source:** `cargo install sewana-app` (Linux needs a few packages first,
