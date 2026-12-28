@@ -396,6 +396,7 @@ requires-dist = [
     { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1.0" },
     { name = "llama-index-core", marker = "python_full_version < '3.14' and extra == 'llamaindex'", specifier = ">=0.14.1" },
     { name = "llama-index-protocols-ag-ui", marker = "python_full_version < '3.14' and extra == 'llamaindex'", specifier = ">=0.7,<0.8" },
+    { name = "pydantic", marker = "python_full_version < '3.14' and extra == 'crewai'", specifier = "<2.13" },
     { name = "pydantic-ai-slim", extras = ["ag-ui"], marker = "extra == 'pydantic-ai'", specifier = ">=2" },
     { name = "sewana", extras = ["langgraph"], marker = "extra == 'deepagents'" },
     { name = "sewana", extras = ["langgraph", "deepagents", "pydantic-ai", "crewai", "llamaindex"], marker = "extra == 'all'" },

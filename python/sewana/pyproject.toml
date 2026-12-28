@@ -32,6 +32,9 @@ pydantic-ai = ["pydantic-ai-slim[ag-ui]>=2"]
 crewai = [
     "ag-ui-crewai>=1.1,<2; python_version < '3.14'",
     "crewai>=1.15.7; python_version < '3.14'",
+    # CrewAI's memory (1.15.56) crashes every flow under pydantic 2.13+: its private lock is
+    # left undefined. Lift the cap once a CrewAI release passes the nightly drift check.
+    "pydantic<2.13; python_version < '3.14'",
 ]
 llamaindex = [
     "llama-index-protocols-ag-ui>=0.7,<0.8; python_version < '3.14'",
