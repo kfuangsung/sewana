@@ -3,7 +3,9 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
-## Unreleased
+## 0.2.0 (2026-12-28)
+
+Run agents in the cloud and use them from your desktop, plus a built-in demo.
 
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.

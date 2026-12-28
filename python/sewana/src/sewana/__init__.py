@@ -17,6 +17,6 @@ from sewana.adapters import AgentAdapter
 from sewana.detect import adapt
 from sewana.serve import serve
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 __all__ = ["AgentAdapter", "__version__", "adapt", "serve"]
