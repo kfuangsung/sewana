@@ -5,7 +5,7 @@ Routes (``path`` defaults to ``/``):
 * ``POST {path}``        body ``RunAgentInput``, response ``text/event-stream``
 * ``GET  {path}``        what this endpoint is (HTML for browsers, JSON otherwise)
 * ``GET  {path}/health`` liveness probe; never needs the token
-* ``GET  {path}/info``   agent name, framework and protocol version
+* ``GET  {path}/info``   agent name, framework, protocol version and branding
 
 Resumable runs are a Sewana extension that plain AG-UI clients never see. A ``POST`` with
 ``Sewana-Resumable: 1`` gets numbered events (``id:``) and a ``Sewana-Run`` response header.
@@ -129,6 +129,7 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
     async def about(request: Request) -> dict[str, Any] | HTMLResponse:
         # A browser opening the URL would otherwise get a bare 405 from the POST route.
         info = agent_info(adapter)
+        info.pop("branding", None)  # /info has it; a picture is no use here
         about = {
             "agent": info,
             "run": {"method": "POST", "path": base or "/", "accept": "text/event-stream"},
@@ -144,13 +145,13 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
         return {"status": "ok"}
 
     @router.get(f"{base}/info", dependencies=auth)
-    async def info() -> dict[str, str]:
+    async def info() -> dict[str, Any]:
         return agent_info(adapter)
 
     return router
 
 
-def _about_page(info: dict[str, str], url: str, base: str) -> str:
+def _about_page(info: dict[str, Any], url: str, base: str) -> str:
     name = html.escape(info.get("name", "agent"))
     framework = html.escape(info.get("framework", ""))
     url = html.escape(url)

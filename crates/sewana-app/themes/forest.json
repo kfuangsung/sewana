@@ -1,0 +1,35 @@
+{
+  "name": "Forest",
+  "themes": [
+    {
+      "name": "Forest Light",
+      "mode": "light",
+      "colors": {
+        "background": "#F8FAF6",
+        "foreground": "#1B2A1E",
+        "border": "#D8E2D3",
+        "muted.background": "#ECF2E8",
+        "muted.foreground": "#53654F",
+        "primary.background": "#2F6B3A",
+        "primary.foreground": "#FFFFFF",
+        "secondary.background": "#E1EBDB",
+        "ring": "#2F6B3A"
+      }
+    },
+    {
+      "name": "Forest Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#111A14",
+        "foreground": "#E4EDE2",
+        "border": "#29382C",
+        "muted.background": "#1A261D",
+        "muted.foreground": "#A0B39E",
+        "primary.background": "#7FC98B",
+        "primary.foreground": "#111A14",
+        "secondary.background": "#223126",
+        "ring": "#7FC98B"
+      }
+    }
+  ]
+}

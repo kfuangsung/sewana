@@ -11,9 +11,15 @@ mod tail;
 #[cfg(feature = "gui")]
 mod app;
 #[cfg(feature = "gui")]
+mod appearance;
+#[cfg(feature = "gui")]
+mod branding;
+#[cfg(feature = "gui")]
 mod demo;
 #[cfg(feature = "gui")]
 mod launcher;
+#[cfg(feature = "gui")]
+mod look_form;
 
 use clap::{Parser, Subcommand};
 

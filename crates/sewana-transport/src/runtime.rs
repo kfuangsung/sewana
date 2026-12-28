@@ -151,6 +151,8 @@ impl Transport {
                             *guard = Some(StdioProcess::spawn(&command, ready_timeout).await?);
                         }
                         let process = guard.as_mut().ok_or(TransportError::Closed)?;
+                        let info = Box::new(process.info.clone());
+                        let _ = tx.send(RunUpdate::Ready(info)).await;
                         let result = process.run(&input, &tx, &token).await;
                         if matches!(result, Err(TransportError::AgentExited(_))) {
                             *guard = None;

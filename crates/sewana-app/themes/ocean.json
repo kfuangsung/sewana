@@ -1,0 +1,35 @@
+{
+  "name": "Ocean",
+  "themes": [
+    {
+      "name": "Ocean Light",
+      "mode": "light",
+      "colors": {
+        "background": "#F7FAFC",
+        "foreground": "#10263B",
+        "border": "#D5E1EB",
+        "muted.background": "#EAF1F7",
+        "muted.foreground": "#4F6579",
+        "primary.background": "#0B66A8",
+        "primary.foreground": "#FFFFFF",
+        "secondary.background": "#DFEAF3",
+        "ring": "#0B66A8"
+      }
+    },
+    {
+      "name": "Ocean Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#0C1722",
+        "foreground": "#E3EDF5",
+        "border": "#223446",
+        "muted.background": "#152433",
+        "muted.foreground": "#9BB0C2",
+        "primary.background": "#5CB3F0",
+        "primary.foreground": "#0C1722",
+        "secondary.background": "#1B2D3E",
+        "ring": "#5CB3F0"
+      }
+    }
+  ]
+}

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::App;
 use serde_json::{Value, json};
-use sewana_core::{Event, Message, RunAgentInput};
+use sewana_core::{Event, Message, RunAgentInput, UserContent};
 use sewana_transport::{RunHandle, RunUpdate, TransportError};
 
 pub const WELCOME: &str = "A scripted demo: no AI model, and nothing leaves your computer. Try one of these.";
@@ -47,6 +47,8 @@ serve(my_agent)  # LangGraph, PydanticAI, CrewAI, LlamaIndex, ...
 
 > To connect your own agent, press **+** next to *AGENTS*.
 ";
+const FILES: &str = "I'm scripted, so I can't open files. A real agent receives them with your message, and \
+needs a model that can read them.";
 const INTRO: &str = "I'm the built-in **demo agent**. My answers are scripted, so I only know a few things:
 
 - **Research Bangkok's canals**: a plan, two subagents and a report file
@@ -93,10 +95,15 @@ fn script(input: &RunAgentInput) -> Vec<(Duration, Event)> {
         return s.steps;
     }
     let asked = input.messages.iter().rev().find_map(|m| match m {
-        Message::User(user) => Some(user.content.text().to_lowercase()),
+        Message::User(user) => Some(&user.content),
         _ => None,
     });
-    let asked = asked.unwrap_or_default();
+    if let Some(UserContent::Parts(_)) = asked {
+        s.say(FILES);
+        s.finish(None);
+        return s.steps;
+    }
+    let asked = asked.map(|content| content.text().to_lowercase()).unwrap_or_default();
     let about = |words: &[&str]| words.iter().any(|w| asked.contains(w));
     if about(&["delete", "remove", "approv"]) {
         let interrupt = s.ask_to_delete();
@@ -320,6 +327,17 @@ mod tests {
         assert!(thread.transcript().contains("from sewana import serve"));
         ask(&mut thread, "What's the meaning of life?");
         assert!(thread.transcript().contains("My answers are scripted"));
+    }
+
+    #[test]
+    fn files_get_an_honest_answer() {
+        let mut thread = Thread::new("t");
+        let attachments = vec![sewana_store::Attachment::new("plan.md", b"delete the report").expect("text")];
+        thread.add_user_message("u", sewana_store::UserInput { text: String::new(), attachments });
+        let input = thread.next_input("r", Vec::new(), Vec::new());
+        play(&mut thread, &input);
+        assert!(thread.transcript().contains("can't open files"));
+        assert!(thread.pending_interrupts().is_empty());
     }
 
     #[test]

@@ -37,6 +37,8 @@ impl Embedded {
             ChatEvent::Answer { interrupt_id, approved } => {
                 println!("resume {interrupt_id} with approved={approved}")
             }
+            // Edit, retry, branch: only after `chat.set_rewindable(true, cx)`.
+            _ => {}
         });
 
         // As events arrive, apply them in batches (e.g. one per channel drain).
@@ -62,7 +64,7 @@ impl Render for Embedded {
 }
 
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(sewana_ui::Assets).run(|cx| {
         gpui_kit::init(cx);
         let options = WindowOptions::default();
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Embedded::new(window, cx)))

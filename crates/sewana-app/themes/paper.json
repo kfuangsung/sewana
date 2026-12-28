@@ -1,0 +1,35 @@
+{
+  "name": "Paper",
+  "themes": [
+    {
+      "name": "Paper Light",
+      "mode": "light",
+      "colors": {
+        "background": "#FBF7EF",
+        "foreground": "#2B2620",
+        "border": "#E4DAC8",
+        "muted.background": "#F2EADC",
+        "muted.foreground": "#6E6354",
+        "primary.background": "#8A4B1F",
+        "primary.foreground": "#FFFFFF",
+        "secondary.background": "#EDE3D1",
+        "ring": "#8A4B1F"
+      }
+    },
+    {
+      "name": "Paper Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#1F1B16",
+        "foreground": "#EFE6D8",
+        "border": "#3A332A",
+        "muted.background": "#2A251E",
+        "muted.foreground": "#B3A692",
+        "primary.background": "#E0A165",
+        "primary.foreground": "#1F1B16",
+        "secondary.background": "#332C23",
+        "ring": "#E0A165"
+      }
+    }
+  ]
+}

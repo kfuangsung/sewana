@@ -121,6 +121,7 @@ async fn collect(run: &sewana_transport::RunHandle) -> (Vec<Event>, Vec<String>,
     let (mut events, mut warnings) = (Vec::new(), Vec::new());
     loop {
         match tokio::time::timeout(Duration::from_secs(20), run.updates.recv()).await.expect("no hang") {
+            Ok(RunUpdate::Ready(_)) => {}
             Ok(RunUpdate::Event(e)) => events.push(e),
             Ok(RunUpdate::Warning(w)) => warnings.push(w.to_string()),
             Ok(RunUpdate::Failed(e)) => return (events, warnings, Some(e)),
@@ -417,6 +418,8 @@ while read -r line; do cat '{}'; done"#,
         let mut i = input();
         i.run_id = run_id.into();
         let run = transport.run(&endpoint, i);
+        let first = run.updates.recv_blocking().expect("update");
+        assert!(matches!(first, RunUpdate::Ready(agent) if agent.framework == "custom"));
         let mut events = 0;
         loop {
             match run.updates.recv_blocking().expect("update") {
@@ -466,6 +469,7 @@ case "$cancel" in *CANCEL*) echo '{"type":"RUN_ERROR","message":"run cancelled",
 sleep 5"#;
     let transport = Transport::new().expect("transport");
     let run = transport.run(&AgentEndpoint::Stdio(script_agent(script)), input());
+    assert!(matches!(run.updates.recv_blocking().expect("ready"), RunUpdate::Ready(_)));
     assert!(matches!(run.updates.recv_blocking().expect("started"), RunUpdate::Event(Event::RunStarted(_))));
     run.cancel();
     let mut saw_error = false;

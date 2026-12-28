@@ -16,4 +16,4 @@
 {"delta": "right ", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
 {"delta": "now.", "messageId": "msg-3", "type": "TEXT_MESSAGE_CONTENT"}
 {"messageId": "msg-3", "type": "TEXT_MESSAGE_END"}
-{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}
+{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED", "usage": [{"inputTokens": 100, "model": "sewana-scripted", "outputTokens": 15, "totalTokens": 115}]}

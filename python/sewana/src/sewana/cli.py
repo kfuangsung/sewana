@@ -12,6 +12,7 @@ on PATH hands the other's subcommands to the other one.
 from __future__ import annotations
 
 import argparse
+import base64
 import importlib
 import importlib.util
 import json
@@ -132,6 +133,10 @@ def main(argv: list[str] | None = None) -> int:
         help="allow a --host other machines can reach without a token",
     )
 
+    serve_p.add_argument("--logo", help="picture shown in the app (PNG, JPEG, WebP or GIF)")
+    serve_p.add_argument("--accent", help="colour of the app's buttons, e.g. '#0F766E'")
+    serve_p.add_argument("--welcome", help="what an empty chat says")
+
     info_p = sub.add_parser("info", help="print what sewana detects for an agent")
     info_p.add_argument("agent")
 
@@ -152,13 +157,25 @@ def main(argv: list[str] | None = None) -> int:
             )
         except ValueError as exc:
             raise SystemExit(f"sewana: {exc}") from None
+    if args.command == "serve":
+        from sewana.branding import load_branding
+
+        try:
+            load_branding(args.logo, args.accent, args.welcome)
+        except ValueError as exc:
+            raise SystemExit(f"sewana: {exc}") from None
     agent = load_object(args.agent)
 
     if args.command == "info":
         from sewana.detect import adapt
         from sewana.transports import agent_info
 
-        print(json.dumps(agent_info(adapt(agent)), indent=2))
+        info = agent_info(adapt(agent))
+        logo = info.get("branding", {}).get("logo")
+        if logo:
+            kind, _, data = logo.removeprefix("data:").partition(";base64,")
+            info["branding"]["logo"] = f"{kind}, {len(base64.b64decode(data))} bytes"
+        print(json.dumps(info, indent=2))
         return 0
 
     from sewana.serve import serve
@@ -172,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
         path=args.path,
         token=args.token,
         allow_unauthenticated=args.allow_unauthenticated,
+        logo=args.logo,
+        accent=args.accent,
+        welcome=args.welcome,
     )
     return 0
 

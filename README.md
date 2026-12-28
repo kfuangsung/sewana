@@ -36,6 +36,10 @@ offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gi
   timeline each get their own view, shown only when the agent uses them.
 - **Stay in control.** When an agent asks for permission, you get **Approve** and **Reject**
   buttons.
+- **Try things out.** Edit a message, retry an answer or branch the chat, compare two agents side
+  by side, attach files, and look at the raw events (from version 0.3).
+- **Make it yours.** Pick a theme or write your own, and give each agent a logo, a colour and a
+  welcome text (from version 0.3).
 - **Native and quick.** Built in Rust on [GPUI](https://gpui.rs), with no browser and no
   Electron. Long answers keep streaming smoothly.
 - **No account, no Sewana telemetry.** Chat history is saved on your computer.

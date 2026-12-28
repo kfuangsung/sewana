@@ -3,6 +3,32 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
+## 0.3.0 (2026-12-28)
+
+Work with answers: edit, retry, compare and inspect them, attach files, and make the app and your
+agents look the way you like.
+
+- Edit a message, try an answer again, or branch into a new chat. Earlier versions are kept, and
+  you can switch between them.
+- An **Events** tab with the raw event log: search it, look at the JSON, export a chat to a file,
+  open an exported one, and replay a chat without running the agent.
+- The timeline shows input and output tokens, the model, and a total for the chat, when the agent
+  reports them. PydanticAI agents now do; `adapt(agent, include_usage=False)` turns it off.
+- Attach images, PDFs and text files to a message: with the paperclip button, by pasting, or by
+  dropping them on the chat. Up to 10 MB per message.
+- Compare two agents side by side: one message goes to both, and each side shows its time, tool
+  calls and tokens.
+- Themes: four more built-in ones (Paper, Ocean, Forest and High contrast), an accent colour, and
+  text size, from the palette button at the bottom left.
+- Your own themes: a JSON file in the `themes` folder, shown as you edit it, with warnings for
+  text that is hard to read.
+- Agents can bring a logo, an accent colour and a welcome text:
+  `serve(agent, logo="logo.png", accent="#0F766E", welcome="Ask me about orders")`, or
+  `--logo`, `--accent` and `--welcome`. You can change them in the app for each agent, and your
+  own theme or accent colour wins.
+- Agents launched by the app now show their framework in the header, like agents behind a URL.
+- `sewana-transport`: a run by a launched agent starts with the new `RunUpdate::Ready`.
+
 ## 0.2.0 (2026-12-28)
 
 Run agents in the cloud and use them from your desktop, plus a built-in demo.

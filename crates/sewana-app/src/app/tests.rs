@@ -5,8 +5,9 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use gpui_kit::{AppContext, TestAppContext, WindowOptions, test::TestWindowExt};
 use serde_json::json;
 use sewana_core::{Event, RunAgentInput};
-use sewana_store::Store;
-use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
+use sewana_store::{Attachment, Store, UserInput};
+use sewana_transport::{AgentEndpoint, AgentInfo, Branding, RunHandle, RunUpdate, TransportError};
+use sewana_ui::ChatView;
 
 use super::{AgentClient, Parts, Workspace, tokens::TokenStore};
 use crate::{
@@ -141,6 +142,7 @@ fn push(client: &FakeClient, run: usize, events: &[Event], done: bool) {
 fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let (window, _ws) = cx
@@ -182,6 +184,7 @@ fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContex
 fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let (window, ws) = cx
@@ -215,6 +218,7 @@ fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
 fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -285,6 +289,7 @@ fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
 fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -312,6 +317,7 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
         framework: "langgraph".into(),
         protocol_version: "1.0".into(),
         sewana: "0.1.0".into(),
+        ..AgentInfo::default()
     };
     client.info.borrow_mut().push_back(Ok(Some(info)));
     ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
@@ -321,7 +327,721 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
 
 const AGENT: &str = "http://127.0.0.1:9/";
 
+/// Move the pointer to where `id` is, even if it only shows once the pointer is there.
+fn point_at(id: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    let target = window.try_find(gpui_kit::SharedString::from(id.to_string())).expect("target");
+    let moved = gpui_kit::MouseMoveEvent { position: target.bounds().center(), ..Default::default() };
+    window.dispatch_event(gpui_kit::PlatformInput::MouseMove(moved), cx);
+}
+
+/// Answer run `run` with `text`, as an agent would.
+fn answer(cx: &mut TestAppContext, client: &FakeClient, run: usize, text: &str) {
+    let (thread, id) = {
+        let runs = client.runs.borrow();
+        (runs[run].0.thread_id.clone(), runs[run].0.run_id.clone())
+    };
+    let events: Vec<Event> = [
+        json!({"type": "RUN_STARTED", "threadId": thread, "runId": id}),
+        json!({"type": "TEXT_MESSAGE_START", "messageId": format!("a-{id}"), "role": "assistant"}),
+        json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": format!("a-{id}"), "delta": text}),
+        json!({"type": "TEXT_MESSAGE_END", "messageId": format!("a-{id}")}),
+        json!({"type": "RUN_FINISHED", "threadId": thread, "runId": id}),
+    ]
+    .into_iter()
+    .map(ev)
+    .collect();
+    stream(client, run, &events);
+    // The run task pauses between bursts.
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn edit_retry_and_branch_keep_every_version(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let click = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(gpui_kit::SharedString::from(id), cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+        ws.read_with(cx, |ws, cx| {
+            let thread = &ws.model().read(cx).thread;
+            thread.main_messages().map(|m| (m.id.clone(), m.content.clone())).collect()
+        })
+    };
+    let texts = |cx: &mut TestAppContext| shown(cx).into_iter().map(|m| m.1).collect::<Vec<_>>();
+
+    ws.update(cx, |ws, cx| ws.send("one".into(), cx));
+    answer(cx, &client, 0, "first");
+    ws.update(cx, |ws, cx| ws.send("two".into(), cx));
+    answer(cx, &client, 1, "second");
+    let original = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)).expect("thread");
+    let two = shown(cx)[2].0.clone();
+
+    // Retry: the same question on a new thread, with only what came before it.
+    click(cx, format!("retry-{two}"));
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 3);
+        assert_ne!(runs[2].0.thread_id, original, "the agent starts from a clean slate");
+        assert_eq!(runs[2].0.messages.len(), 3);
+    }
+    answer(cx, &client, 2, "second, better");
+    assert_eq!(texts(cx), ["one", "first", "two", "second, better"]);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 1, "still one chat in the list");
+
+    // Edit in place: Escape keeps things as they are, Enter sends a third version.
+    let two = shown(cx)[2].0.clone();
+    for keys in ["escape", "enter"] {
+        // The pencil shows while the pointer is on the message.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            point_at(&format!("edit-{two}"), window, cx);
+        })
+        .expect("hover");
+        click(cx, format!("edit-{two}"));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(" and a half", cx);
+            window.press(keys, cx);
+        })
+        .expect("type");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("edit-send").is_none(), "{keys} closes the editor");
+        })
+        .expect("frame");
+        assert_eq!(client.runs.borrow().len(), if keys == "enter" { 4 } else { 3 });
+    }
+    answer(cx, &client, 3, "2.5");
+    assert_eq!(texts(cx), ["one", "first", "two and a half", "2.5"]);
+
+    // Step back through the versions, all the way to the original.
+    let id = shown(cx)[2].0.clone();
+    click(cx, format!("previous-version-{id}"));
+    assert_eq!(texts(cx)[3], "second, better");
+    let id = shown(cx)[2].0.clone();
+    click(cx, format!("previous-version-{id}"));
+    assert_eq!(texts(cx)[3], "second");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)), Some(original));
+
+    // Branch from the first answer: another chat, and nothing is sent.
+    let one = shown(cx)[0].0.clone();
+    click(cx, format!("branch-{one}"));
+    assert_eq!(texts(cx), ["one", "first"]);
+    assert_eq!(client.runs.borrow().len(), 4);
+    let titles: Vec<_> =
+        ws.read_with(cx, |ws, _| ws.threads().iter().map(|t| t.title.clone().unwrap_or_default()).collect());
+    assert_eq!(titles, ["one (branch)", "one"]);
+
+    // Deleting the first chat removes its versions and leaves the branch.
+    let root = ws.read_with(cx, |ws, _| ws.threads()[1].id.clone());
+    ws.update(cx, |ws, cx| ws.delete_thread(&root, cx));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 1);
+    assert_eq!(texts(cx), ["one", "first"], "the branch stays open");
+}
+
+#[gpui_kit::test]
+fn a_chat_can_be_exported_opened_and_replayed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking(); // real files
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let transcript =
+        |cx: &mut TestAppContext| ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.transcript());
+    ws.update(cx, |ws, cx| ws.send("one".into(), cx));
+    answer(cx, &client, 0, "first");
+    let live = transcript(cx);
+
+    // Export from the Events tab.
+    let path = std::env::temp_dir().join(format!("sewana-export-{}.jsonl", std::process::id()));
+    ws.update(cx, |ws, cx| ws.panel.update(cx, |p, cx| p.select(sewana_ui::PanelTab::Events, cx)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("export-chat", cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    let suggested = path.clone();
+    cx.simulate_new_path_selection(move |_| Some(suggested));
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).unwrap_or_default();
+    assert!(notice.starts_with("Exported to"), "{notice}");
+    let text = std::fs::read_to_string(&path).expect("exported");
+    assert!(!text.contains("127.0.0.1"), "the agent's address stays out of it");
+
+    // Open it: another chat, the same conversation.
+    let original = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string));
+    ws.update(cx, |ws, cx| ws.open_recording(path.clone(), cx));
+    cx.run_until_parked();
+    let opened = ws.read_with(cx, |ws, _| (ws.threads().len(), ws.current_thread_id().map(str::to_string)));
+    assert_eq!(opened.0, 2);
+    assert_ne!(opened.1, original);
+    assert_eq!(transcript(cx), live);
+
+    // A file that is no recording changes nothing and says why.
+    std::fs::write(&path, "hello").expect("write");
+    ws.update(cx, |ws, cx| ws.open_recording(path.clone(), cx));
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).unwrap_or_default();
+    assert!(notice.contains("line 1 is not a recorded event"), "{notice}");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 2);
+    std::fs::remove_file(&path).expect("clean up");
+
+    // Replay a run that took its time: it fills in again, and the agent is not asked.
+    let slow: Vec<_> = ws.read_with(cx, |ws, cx| {
+        let log = ws.model().read(cx).log().to_vec();
+        log.into_iter().enumerate().map(|(i, (e, _))| (e, Some(1_000 + i as u64 * 500))).collect()
+    });
+    let id = opened.1.expect("thread");
+    ws.update(cx, |ws, cx| ws.model().update(cx, |m, cx| m.load(&id, slow, cx)));
+    for stop in [false, true] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("replay-chat", cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(1_100));
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.is_running()), "part way");
+        assert_ne!(transcript(cx), live);
+        if stop {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("stop", cx);
+            })
+            .expect("click");
+            cx.run_until_parked();
+        } else {
+            for _ in 0..20 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(500));
+                cx.run_until_parked();
+            }
+        }
+        assert_eq!(transcript(cx), live, "whole again");
+        assert!(ws.read_with(cx, |ws, _| ws.replay.is_none()));
+    }
+    assert_eq!(client.runs.borrow().len(), 1, "the agent ran once");
+}
+
 /// Let the demo agent's pauses pass.
+/// Two agents side by side in a window. The left one is "Test agent".
+fn open_comparison(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Workspace>, gpui_kit::Entity<Workspace>, Rc<FakeClient>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = workspace_with(c, window, cx);
+                    ws.settings.connections.push(Connection::http("Rival", "http://127.0.0.1:10/"));
+                    ws
+                })
+            })
+        })
+        .expect("window");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let id = "compare-agent-http://127.0.0.1:10/";
+        point_at(id, window, cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+        window.render_frame(cx);
+    })
+    .expect("click");
+    let other = ws.read_with(cx, |ws, _| ws.comparison.as_ref().expect("comparison").other.clone());
+    (window, ws, other, client)
+}
+
+fn transcript(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) -> String {
+    ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.transcript())
+}
+
+/// Do what the buttons and the message box of a side do.
+fn act(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>, event: sewana_ui::ChatEvent) {
+    ws.update(cx, |ws, cx| ws.chat.update(cx, |_, cx| cx.emit(event)));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn two_agents_answer_the_same_message_side_by_side(cx: &mut TestAppContext) {
+    use sewana_ui::ChatEvent;
+
+    let (window, ws, other, client) = open_comparison(cx);
+    // Typed once, sent to both, each on its own thread.
+    cx.update_window(window, |_, window, cx| {
+        let chat = ws.read(cx).chat.clone();
+        ChatView::set_draft(&chat, "Which is faster?", window, cx);
+        window.render_frame(cx);
+        window.click("send", cx);
+    })
+    .expect("send");
+    cx.run_until_parked();
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0].0.thread_id, runs[1].0.thread_id);
+        let asked = |n: usize| serde_json::to_value(&runs[n].0.messages[0]).expect("json")["content"].clone();
+        assert_eq!((asked(0), asked(1)), (json!("Which is faster?"), json!("Which is faster?")));
+        let urls: Vec<String> = client.endpoints.borrow().iter().map(|e| format!("{e:?}")).collect();
+        assert!(urls[0].contains(":10/") && urls[1].contains(":9/"), "{urls:?}");
+    }
+
+    // One is done, the other is not: the next message waits for both.
+    answer(cx, &client, 1, "Me.");
+    act(cx, &ws, ChatEvent::Send("And now?".into()));
+    assert_eq!(client.runs.borrow().len(), 2);
+    assert!(ws.read_with(cx, |ws, _| ws.notice().is_some_and(|n| n.contains("both agents"))));
+    answer(cx, &client, 0, "No, me.");
+    act(cx, &ws, ChatEvent::Send("And now?".into()));
+    assert_eq!(client.runs.borrow().len(), 4);
+    assert!(transcript(cx, &ws).contains("Me.") && transcript(cx, &other).contains("No, me."));
+
+    // Stop stops both, and both chats say so.
+    for run in [2, 3] {
+        let (thread, id) = {
+            let runs = client.runs.borrow();
+            (runs[run].0.thread_id.clone(), runs[run].0.run_id.clone())
+        };
+        push(&client, run, &[ev(json!({"type": "RUN_STARTED", "threadId": thread, "runId": id}))], false);
+    }
+    cx.run_until_parked();
+    act(cx, &ws, ChatEvent::Cancel);
+    for side in [&ws, &other] {
+        assert!(side.read_with(cx, |ws, _| ws.active.as_ref().expect("run").handle.is_cancelled()));
+    }
+    for run in [2, 3] {
+        let tx = client.runs.borrow()[run].1.clone();
+        tx.try_send(RunUpdate::Failed(TransportError::Cancelled)).expect("send");
+    }
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+
+    // Closing the left side keeps the right one, which is an ordinary chat in its agent's history.
+    let kept = transcript(cx, &other);
+    act(cx, &ws, ChatEvent::Close);
+    assert_eq!(transcript(cx, &ws), kept);
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.comparison.is_none());
+        assert_eq!(ws.connection.as_ref().map(|c| c.name.as_str()), Some("Rival"));
+        assert_eq!(ws.threads().len(), 1);
+    });
+    ws.update(cx, |ws, cx| {
+        let left = ws.settings.connections[0].clone();
+        ws.select_connection(Some(left), cx);
+        assert_eq!(ws.threads().len(), 1, "the left side was saved too");
+    });
+}
+
+#[gpui_kit::test]
+fn the_second_side_answers_for_itself_and_ends_cleanly(cx: &mut TestAppContext) {
+    use sewana_ui::ChatEvent;
+
+    let (window, ws, other, client) = open_comparison(cx);
+    act(cx, &ws, ChatEvent::Send("Delete report.txt please.".into()));
+    answer(cx, &client, 1, "I can't.");
+    // Only the right agent asks for approval; its button resumes only its run.
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let leg: Vec<Event> = first_leg(golden("langgraph", "interrupt"))
+        .into_iter()
+        .map(|event| retarget(event, &thread, &run))
+        .collect();
+    stream(&client, 0, &leg);
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+    let call = other.read_with(cx, |ws, cx| {
+        let thread = &ws.model().read(cx).thread;
+        thread.tool_calls.iter().find(|c| c.name == "delete_file").expect("call").id.clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("approve-{call}"), cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    assert_eq!(client.runs.borrow().len(), 3);
+    assert_eq!(client.runs.borrow()[2].0.thread_id, thread);
+    assert!(client.runs.borrow()[2].0.resume.is_some());
+
+    // Opening another chat ends the comparison while the right side still runs: that run is
+    // stopped, and its history says so.
+    let left = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)).expect("thread");
+    ws.update(cx, |ws, cx| ws.open_thread(&left, cx));
+    assert!(ws.read_with(cx, |ws, _| ws.comparison.is_none()));
+    assert!(other.read_with(cx, |ws, _| ws.active.as_ref().expect("run").handle.is_cancelled()));
+    drop(other);
+    client.runs.borrow()[2]
+        .1
+        .try_send(RunUpdate::Failed(TransportError::Cancelled))
+        .expect("still listening");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let log = ws.read_with(cx, |ws, _| ws.with_store(|store| store.log(&thread)));
+    let log = log.expect("store").expect("log");
+    assert!(!sewana_store::Thread::from_log(&thread, &log).is_running());
+    let last = serde_json::to_string(&log.last().expect("entry").0).expect("json");
+    assert!(last.contains("RUN_ERROR") && last.contains("cancelled"), "{last}");
+    // The composer is back to one agent.
+    act(cx, &ws, ChatEvent::Send("Still there?".into()));
+    assert_eq!(client.runs.borrow().len(), 4);
+}
+
+#[gpui_kit::test]
+fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
+    use crate::{appearance, settings::ThemeChoice};
+    use gpui_kit::component::{ActiveTheme, Colorize, ThemeMode, color_picker::ColorPickerEvent};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| workspace(window, cx))
+            })
+        })
+        .expect("window");
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+    let look = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let theme = cx.theme();
+            (theme.background.to_hex(), theme.primary.to_hex(), f32::from(theme.font_size))
+        })
+    };
+    let hex = |text: &str| text.to_lowercase();
+    let before = look(cx);
+    click(cx, "appearance-open");
+    click(cx, "theme-Paper");
+    click(cx, "mode-Dark");
+    click(cx, "text-Large");
+    let (background, primary, size) = look(cx);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("frame");
+    ws.read_with(cx, |ws, cx| {
+        let shown = ws.appearance.as_ref().expect("panel").accent.read(cx).value();
+        assert_eq!(shown, Some(cx.theme().primary), "the picker shows the theme's own colour");
+        assert_eq!(ws.settings.accent, None);
+    });
+    assert_eq!((hex(&background), hex(&primary), size), ("#1f1b16".into(), "#e0a165".into(), 18.));
+
+    // The user's accent colour goes on top, and survives a change of theme and mode.
+    let accent = gpui_kit::component::try_parse_color("#0F766E").expect("colour");
+    ws.update(cx, |ws, cx| {
+        let picker = ws.appearance.as_ref().expect("panel").accent.clone();
+        picker.update(cx, |_, cx| cx.emit(ColorPickerEvent::Change(Some(accent))));
+    });
+    cx.run_until_parked();
+    click(cx, "theme-Ocean");
+    click(cx, "mode-Light");
+    let (background, primary, _) = look(cx);
+    assert_eq!((hex(&background), hex(&primary)), ("#f7fafc".into(), "#0f766e".into()));
+
+    // What is saved gives the same look after a restart.
+    let saved = ws.read_with(cx, |ws, _| serde_json::to_string(&ws.settings).expect("json"));
+    let saved: Settings = serde_json::from_str(&saved).expect("settings");
+    assert_eq!((saved.theme, saved.theme_name.as_deref()), (ThemeChoice::Light, Some("Ocean")));
+    let now = look(cx);
+    cx.update(|cx| {
+        let plain = Settings { theme: ThemeChoice::Light, ..Settings::default() };
+        appearance::apply(&plain, None, ThemeMode::Light, cx);
+        assert_eq!(cx.theme().font_size, gpui_kit::px(16.), "nothing is left of the last theme");
+        let accent = saved.accent_for(None).and_then(|a| gpui_kit::component::try_parse_color(&a).ok());
+        appearance::apply(&saved, accent, ThemeMode::Light, cx);
+    });
+    assert_eq!(look(cx), now);
+
+    // Reading the theme files again (one changed) does not lose the user's choices.
+    cx.update(|cx| appearance::reload(std::path::Path::new("/no/such/folder"), cx));
+    cx.run_until_parked();
+    assert_eq!(look(cx), now);
+
+    click(cx, "accent-reset");
+    click(cx, "theme-Sewana");
+    click(cx, "text-Normal");
+    click(cx, "mode-System");
+    click(cx, "appearance-close");
+    assert_eq!(look(cx), before);
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.appearance.is_none());
+        let clean = (&ws.settings.theme_name, &ws.settings.accent, ws.settings.font_size);
+        assert_eq!(clean, (&None, &None, None));
+    });
+}
+
+fn orders_look() -> Branding {
+    Branding {
+        logo: Some(crate::branding::tests::sent_logo(300, 300)),
+        accent: Some("#0F766E".into()),
+        welcome: Some("Ask me about orders".into()),
+    }
+}
+
+#[test]
+fn whose_colour_wins() {
+    let id = Some("orders");
+    let mut settings = Settings::default();
+    settings.agent_looks.insert("orders".into(), orders_look());
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#0F766E"));
+    assert_eq!(settings.accent_for(Some("other")), None);
+    // The user's own theme or accent wins over the agent's.
+    settings.theme_name = Some("Ocean".into());
+    assert_eq!(settings.accent_for(id), None);
+    settings.accent = Some("#112233".into());
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#112233"));
+    // What the user set for this very agent wins over both; "none" does not hide the user's own.
+    let own = |accent: &str| Branding { accent: Some(accent.into()), ..Branding::default() };
+    settings.own_looks.insert("orders".into(), own("#445566"));
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#445566"));
+    settings.own_looks.insert("orders".into(), own(""));
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#112233"));
+    (settings.accent, settings.theme_name) = (None, None);
+    assert_eq!(settings.accent_for(id), None);
+    assert!(settings.look("orders").logo.is_some(), "the rest stays the agent's");
+}
+
+#[gpui_kit::test]
+fn an_agent_brings_its_look_and_the_user_can_change_it(cx: &mut TestAppContext) {
+    use crate::look_form::Source;
+    use gpui_kit::component::{ActiveTheme, Colorize};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let info = AgentInfo { name: "orders".into(), branding: orders_look(), ..AgentInfo::default() };
+    client.info.borrow_mut().push_back(Ok(Some(info)));
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, cx| {
+            let chat = ws.chat().read(cx);
+            (chat.logo().is_some(), cx.theme().primary.to_hex().to_uppercase(), chat.welcome().to_string())
+        })
+    };
+    let theirs = (true, "#0F766E".to_string(), "Ask me about orders".to_string());
+    assert_eq!(shown(cx), theirs);
+
+    // Another agent does not inherit it, and it is back at once, before the agent answers again.
+    let demo = Connection::demo();
+    ws.update(cx, |ws, cx| ws.select_connection(Some(demo.clone()), cx));
+    let (logo, primary, _) = shown(cx);
+    assert!(!logo && primary != theirs.1, "{primary}");
+    ws.update(cx, |ws, cx| ws.connect_url(AGENT, cx));
+    assert_eq!(shown(cx), theirs);
+
+    // The form: no logo, my own text, and the agent's colour.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        point_at(&format!("look-agent-{AGENT}"), window, cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("look-agent-{AGENT}")), cx);
+    })
+    .expect("open");
+    cx.run_until_parked();
+    for id in ["logo-Nothing", "welcome-Own"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+    }
+    cx.update_window(window, |_, window, cx| {
+        let form = ws.read(cx).look_form.as_ref().expect("form").0.clone();
+        assert_eq!(form.read(cx).accent_from, Source::Agent);
+        let input = form.read(cx).welcome.clone();
+        assert_eq!(input.read(cx).value(), "Ask me about orders", "starts from the agent's text");
+        input.update(cx, |input, cx| input.set_value("Bestellungen?", window, cx));
+        window.render_frame(cx);
+        window.click("look-save", cx);
+    })
+    .expect("save");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, "#0F766E".into(), "Bestellungen?".into()));
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.look_form.is_none());
+        let json = serde_json::to_string(&ws.settings).expect("json");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("settings"), ws.settings);
+    });
+
+    // Removing the agent forgets all of it.
+    ws.update(cx, |ws, cx| ws.remove_connection(AGENT, cx));
+    ws.read_with(cx, |ws, _| assert!(ws.settings.agent_looks.is_empty() && ws.settings.own_looks.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_launched_agent_introduces_itself_on_its_first_run(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (_window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let launched = Connection::launch("agent.py:graph".into(), None, Some("Orders".into()));
+    ws.update(cx, |ws, cx| {
+        ws.add_connection(launched.clone(), cx);
+        ws.send("hi".into(), cx);
+    });
+    cx.run_until_parked();
+    let info = AgentInfo { framework: "langgraph".into(), branding: orders_look(), ..AgentInfo::default() };
+    client.runs.borrow()[0].1.try_send(RunUpdate::Ready(Box::new(info))).expect("sent");
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, cx| {
+        assert_eq!(ws.agent_info[&launched.id].framework, "langgraph");
+        assert!(ws.chat().read(cx).logo().is_some());
+        // The picture is kept once, not in the history of every chat.
+        let id = ws.current_thread_id().expect("chat");
+        let log = ws.with_store(|store| store.log(id)).expect("history").expect("log");
+        assert_eq!(log.len(), 1, "only the message");
+    });
+}
+
+/// A picture with some shape to it, as PNG.
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        let (dx, dy) = (x as f32 / width as f32 - 0.7, y as f32 / height as f32 - 0.35);
+        let sun = dx * dx + dy * dy < 0.02;
+        image::Rgb(if sun { [250, 204, 90] } else { [40, (90 + 90 * y / height) as u8, 170 + (x % 7) as u8] })
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).expect("encode");
+    png.into_inner()
+}
+
+#[gpui_kit::test]
+fn attached_files_reach_the_agent_every_time_and_are_stored_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (_, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let sun = Attachment::new("sun.png", &picture(120, 90)).expect("picture");
+    let size = sun.size();
+    let input = UserInput { text: "What is this?".into(), attachments: vec![sun] };
+    ws.update(cx, |ws, cx| ws.send(input.clone(), cx));
+    let content = |run: usize| {
+        let input = serde_json::to_value(&client.runs.borrow()[run].0).expect("json");
+        (input["messages"][0]["content"].clone(), input["state"].clone())
+    };
+    let sent = content(0).0;
+    assert_eq!(sent[1]["type"], "image");
+
+    // The agent sends all of it back, as LangGraph does.
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let echo = json!([{"id": "u", "role": "user", "content": sent}]);
+    let user = json!({"id": client.runs.borrow()[0].0.messages[0].id(), "role": "user", "content": sent});
+    let events: Vec<Event> = [
+        json!({"type": "RUN_STARTED", "threadId": thread, "runId": run}),
+        json!({"type": "STATE_SNAPSHOT", "snapshot": {"seen": echo}}),
+        json!({"type": "MESSAGES_SNAPSHOT", "messages": [user, {"id": "a", "role": "assistant", "content": "The sun."}]}),
+        json!({"type": "RUN_FINISHED", "threadId": thread, "runId": run}),
+    ]
+    .into_iter()
+    .map(ev)
+    .collect();
+    stream(&client, 0, &events);
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+
+    // Stored once, although it came back twice.
+    let stored = ws.read_with(cx, |ws, _| {
+        let log = ws.with_store(|store| store.log(&thread)).expect("store").expect("log");
+        log.iter().map(|(entry, _)| serde_json::to_string(entry).expect("json").len()).sum::<usize>()
+    });
+    assert!(size > 1_000 && stored < size * 4 / 3 + 2_500, "{stored} bytes for a file of {size}");
+
+    // After reopening the chat the agent still gets the whole file, in its state too.
+    ws.update(cx, |ws, cx| {
+        ws.new_chat(cx);
+        ws.open_thread(&thread, cx);
+        ws.send("And this?".into(), cx);
+    });
+    let (messages, state) = content(1);
+    assert_eq!((&messages, &state["seen"]), (&sent, &echo));
+    answer(cx, &client, 1, "Still the sun.");
+
+    // An edited question keeps its files.
+    let id = ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.messages[0].id.clone());
+    ws.update(cx, |ws, cx| ws.send_again(&id, Some("What colour?".into()), cx));
+    let edited = content(2).0;
+    assert_eq!((&edited[0]["text"], &edited[1]), (&json!("What colour?"), &sent[1]));
+}
+
 fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
     for _ in 0..2_000 {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
@@ -337,6 +1057,7 @@ fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
 fn a_first_start_opens_on_a_demo_that_needs_no_server(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -405,13 +1126,16 @@ fn demo_screenshots() {
     std::fs::create_dir_all(&out).expect("screenshot dir");
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        std::sync::Arc::new(gpui_kit::assets::Assets),
+        std::sync::Arc::new(sewana_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
+    let client = Rc::new(FakeClient::default());
+    let shared_client = client.clone();
     let slot = Rc::new(RefCell::new(None));
     let ws_slot = slot.clone();
     let handle = cx
@@ -420,7 +1144,7 @@ fn demo_screenshots() {
                 settings: Settings::default(),
                 store: Some(Store::open_in_memory().expect("store")),
                 store_error: None,
-                client: Rc::new(FakeClient::default()),
+                client: shared_client,
                 tokens: Rc::new(FakeKeychain::default()),
                 persist_settings: false,
             };
@@ -444,11 +1168,169 @@ fn demo_screenshots() {
         }
     }
     shot(&mut cx, "demo_research.png");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| ws.panel.update(cx, |p, cx| p.select(sewana_ui::PanelTab::Events, cx)))
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "demo_events_all.png");
+    cx.update(|cx| {
+        let events = ws.read(cx).panel.read(cx).events().clone();
+        events.update(cx, |events, cx| events.select(Some(3), cx));
+    });
+    shot(&mut cx, "demo_events.png");
+    // Files: waiting in the composer, then sent.
+    let files = [
+        Attachment::new("sunset.png", &picture(1600, 1000)).expect("picture"),
+        Attachment::new("Quarterly report with a rather long name (final).pdf", b"%PDF-1.4").expect("pdf"),
+        Attachment::new("notes.md", "a line\n".repeat(400).as_bytes()).expect("text"),
+    ];
+    let folder = std::env::temp_dir().join(format!("sewana-attach-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let paths: Vec<PathBuf> = files.iter().map(|f| folder.join(&f.name)).collect();
+    for (file, path) in files.iter().zip(&paths) {
+        std::fs::write(path, file.bytes().expect("bytes")).expect("write");
+    }
+    std::fs::write(folder.join("letter.docx"), b"PK\x03\x04\xff\xfe").expect("write");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            ws.new_chat(cx);
+            let paths = paths.into_iter().chain([folder.join("letter.docx")]).collect();
+            ws.chat.update(cx, |chat, cx| chat.attach_files(paths, cx));
+        })
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "attach_first_frame.png"); // asks for the thumbnail
+    cx.run_until_parked();
+    shot(&mut cx, "attach_waiting.png");
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let chat = ws.read(cx).chat.clone();
+        sewana_ui::ChatView::set_draft(&chat, "What do these have in common?", window, cx);
+        window.render_frame(cx);
+        window.click("send", cx);
+    });
+    for _ in 0..200 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    shot(&mut cx, "attach_first_frame.png");
+    cx.run_until_parked();
+    shot(&mut cx, "attach_sent.png");
+    std::fs::remove_dir_all(&folder).expect("clean up");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            let first = ws.threads().last().expect("the first chat").id.clone();
+            ws.open_thread(&first, cx);
+        })
+    });
+    // An edited message: the version switcher, and the editor open on it.
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            let id = ws.model().read(cx).thread.messages[0].id.clone();
+            ws.send_again(&id, Some(crate::demo::SUGGESTIONS[2].into()), cx);
+        })
+    });
+    for _ in 0..2_000 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        if !cx.update(|cx| ws.read(cx).is_running()) {
+            break;
+        }
+    }
+    shot(&mut cx, "demo_versions.png");
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let id = ws.read(cx).model().read(cx).thread.messages[0].id.clone();
+        window.render_frame(cx);
+        point_at(&format!("edit-{id}"), window, cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("edit-{id}")), cx);
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "demo_editor.png");
     let _ = cx.update_window(handle.into(), |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_connect_form(window, cx));
     });
     cx.run_until_parked();
     shot(&mut cx, "demo_form.png");
+    // Side by side: the demo agent, and a tool call from a recorded LangGraph agent.
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.connect_form = None;
+            let local = ws.settings.connections.iter().find(|c| c.kind != ConnectionKind::Demo).cloned();
+            ws.compare_with(&local.expect("local agent"), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "compare_empty.png");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            ws.chat.update(cx, |_, cx| cx.emit(sewana_ui::ChatEvent::Send("Show me a table".into())))
+        })
+    });
+    cx.run_until_parked();
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let events: Vec<Event> = first_leg(golden("langgraph", "tool_call"))
+        .into_iter()
+        .filter(|e| !matches!(e, Event::MessagesSnapshot(_)))
+        .map(|e| retarget(e, &thread, &run))
+        .collect();
+    stream(&client, 0, &events);
+    for _ in 0..300 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    shot(&mut cx, "compare_done.png");
+    let look = |cx: &mut HeadlessAppContext, name: &str, set: fn(&mut Settings)| {
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.end_comparison(cx);
+                set(&mut ws.settings);
+                ws.show_looks(cx);
+                if ws.appearance.is_none() {
+                    ws.toggle_appearance(window, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        shot(cx, name);
+    };
+    look(&mut cx, "theme_default.png", |s| s.theme = crate::settings::ThemeChoice::Light);
+    look(&mut cx, "theme_ocean_dark.png", |s| {
+        s.theme = crate::settings::ThemeChoice::Dark;
+        s.theme_name = Some("Ocean".into());
+    });
+    look(&mut cx, "theme_paper_large.png", |s| {
+        s.theme = crate::settings::ThemeChoice::Light;
+        s.theme_name = Some("Paper".into());
+        s.accent = Some("#0F766E".into());
+        s.font_size = Some(20.);
+    });
+    // An agent with its own look, then the form to change it.
+    let branded = |cx: &mut HeadlessAppContext, name: &str, form: bool| {
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.appearance = None;
+                (ws.settings.theme_name, ws.settings.accent, ws.settings.font_size) = (None, None, None);
+                let agent = ws.settings.connections.iter().find(|c| c.id != "demo").cloned().expect("agent");
+                ws.settings.agent_looks.insert(agent.id.clone(), crate::branding::checked(orders_look()));
+                ws.select_connection(Some(agent.clone()), cx);
+                ws.show_looks(cx);
+                if form {
+                    ws.open_look_form(&agent.id, window, cx);
+                    ws.look_form.as_ref().expect("form").0.clone().update(cx, |form, _| {
+                        form.accent_from = crate::look_form::Source::Own;
+                        form.welcome_from = crate::look_form::Source::Own;
+                    });
+                }
+            });
+        });
+        cx.run_until_parked();
+        shot(cx, name);
+    };
+    branded(&mut cx, "branded.png", false);
+    branded(&mut cx, "branded_form.png", true);
 }
 
 fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {
@@ -465,6 +1347,7 @@ fn open_with_keychain(
 ) -> gpui_kit::Entity<Workspace> {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let parts = Parts {
@@ -564,6 +1447,7 @@ fn without_a_keychain_a_new_token_is_saved_and_the_user_told(cx: &mut TestAppCon
 fn a_transport_failure_closes_the_run(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -635,11 +1519,12 @@ fn screenshots() {
     for (name, user, events, dark) in scenes {
         let mut cx = HeadlessAppContext::with_platform(
             text_system.clone(),
-            std::sync::Arc::new(gpui_kit::assets::Assets),
+            std::sync::Arc::new(sewana_ui::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::appearance::init(cx);
             cx.set_reduce_motion(true);
         });
         let client = Rc::new(FakeClient::default());
@@ -649,7 +1534,14 @@ fn screenshots() {
             .open_window(size(px(1280.), px(820.)), move |window, cx| {
                 let ws = cx.new(|cx| workspace_with(c, window, cx));
                 if dark {
-                    super::apply_theme(crate::settings::ThemeChoice::Dark, window, cx);
+                    use gpui_kit::component::ThemeMode;
+                    let theme = crate::settings::ThemeChoice::Dark;
+                    crate::appearance::apply(
+                        &Settings { theme, ..Settings::default() },
+                        None,
+                        ThemeMode::Light,
+                        cx,
+                    );
                 }
                 *ws_slot.borrow_mut() = Some(ws.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
@@ -712,11 +1604,10 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
 
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx =
-        HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(gpui_kit::assets::Assets), || {
-            Ok(None)
-        });
+        HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(sewana_ui::Assets), || Ok(None));
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let mut model = None;
@@ -725,7 +1616,7 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
             let ws = cx.new(|cx| {
                 let ws = workspace(window, cx);
                 let m = ws.model().clone();
-                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user.into(), cx));
+                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user, None, cx));
                 model = Some(m);
                 ws
             });
@@ -908,15 +1799,17 @@ fn demo_frames() {
         framework: "langgraph".into(),
         protocol_version: "1.0".into(),
         sewana: "0.1.0".into(),
+        ..AgentInfo::default()
     })));
 
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        std::sync::Arc::new(gpui_kit::assets::Assets),
+        std::sync::Arc::new(sewana_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let slot = Rc::new(RefCell::new(None));

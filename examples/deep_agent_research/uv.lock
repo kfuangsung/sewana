@@ -1345,7 +1345,7 @@ wheels = [
 
 [[package]]
 name = "sewana"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "../../python/sewana" }
 dependencies = [
     { name = "ag-ui-protocol" },

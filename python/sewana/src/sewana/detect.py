@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sewana.adapters import AgentAdapter, MissingExtraError
+from sewana.branding import Logo, brand
 
 # (framework id, extra, module prefixes of the agent's classes, adapter module)
 _FRAMEWORKS: list[tuple[str, str, tuple[str, ...], str]] = [
@@ -37,12 +38,26 @@ def detect_framework(agent: Any) -> str | None:
     return None
 
 
-def adapt(agent: Any, *, name: str | None = None, **options: Any) -> AgentAdapter:
+def adapt(
+    agent: Any,
+    *,
+    name: str | None = None,
+    logo: Logo | None = None,
+    accent: str | None = None,
+    welcome: str | None = None,
+    **options: Any,
+) -> AgentAdapter:
     """Wrap ``agent`` in the AG-UI adapter for its framework.
 
-    ``agent`` may already be an :class:`AgentAdapter`, in which case it is returned as is.
-    Extra keyword ``options`` are passed to the framework adapter.
+    ``agent`` may already be an :class:`AgentAdapter`, which is then returned itself.
+    ``logo``, ``accent`` and ``welcome`` are how the agent looks in the app; see
+    :func:`sewana.serve`. Extra keyword ``options`` are passed to the framework adapter.
     """
+    adapter = _adapt(agent, name=name, **options)
+    return brand(adapter, logo=logo, accent=accent, welcome=welcome)
+
+
+def _adapt(agent: Any, *, name: str | None, **options: Any) -> AgentAdapter:
     if isinstance(agent, AgentAdapter):
         return agent
     modules = _class_modules(agent)

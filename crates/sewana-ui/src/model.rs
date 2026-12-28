@@ -4,11 +4,14 @@ use std::collections::HashMap;
 
 use gpui_kit::{Context, EventEmitter};
 use sewana_core::Event;
-use sewana_store::{Change, Role, RunStatus, Thread};
+use sewana_store::{Change, LogEntry, Role, RunStatus, Thread, TimedEntry, UserInput};
 
 /// One conversation, shared by the chat view and the side panels.
 pub struct ThreadModel {
     pub thread: Thread,
+    /// Everything applied to `thread`, in order.
+    log: Vec<TimedEntry>,
+    loads: usize,
 }
 
 /// Emitted after a batch of events was applied.
@@ -21,7 +24,18 @@ impl EventEmitter<ThreadChanged> for ThreadModel {}
 
 impl ThreadModel {
     pub fn new(thread: Thread) -> Self {
-        ThreadModel { thread }
+        ThreadModel { thread, log: Vec::new(), loads: 0 }
+    }
+
+    /// The messages and events applied so far. A thread given to [`ThreadModel::new`] or
+    /// [`ThreadModel::replace`] ready-made starts with an empty log.
+    pub fn log(&self) -> &[TimedEntry] {
+        &self.log
+    }
+
+    /// Counts how often the log was replaced, rather than added to.
+    pub fn loads(&self) -> usize {
+        self.loads
     }
 
     /// Apply a batch of events (received at `at_ms`) and notify once.
@@ -30,20 +44,41 @@ impl ThreadModel {
             return;
         }
         let changes = events.iter().map(|(event, at)| self.thread.apply_at(event, *at)).collect();
+        let entries = events.iter().map(|(event, at)| (LogEntry::Event { event: event.clone() }, *at));
+        self.log.extend(entries);
         cx.emit(ThreadChanged { changes });
         cx.notify();
     }
 
-    pub fn add_user_message(&mut self, id: String, text: String, cx: &mut Context<Self>) {
-        self.thread.add_user_message(id.clone(), text);
+    /// Add a message the user sent at `at_ms`.
+    pub fn add_user_message(
+        &mut self,
+        id: String,
+        input: impl Into<UserInput>,
+        at_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let input = input.into();
+        self.thread.add_user_message(id.clone(), input.clone());
+        self.log.push((LogEntry::user(id.clone(), input), at_ms));
         cx.emit(ThreadChanged { changes: vec![Change::Message(id)] });
         cx.notify();
     }
 
     pub fn replace(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.thread = thread;
+        self.log.clear();
+        self.loads += 1;
         cx.emit(ThreadChanged { changes: vec![Change::Messages] });
         cx.notify();
+    }
+}
+
+impl ThreadModel {
+    /// Show the thread `id` as its log left it.
+    pub fn load(&mut self, id: &str, log: Vec<TimedEntry>, cx: &mut Context<Self>) {
+        self.replace(Thread::from_log(id, &log), cx);
+        self.log = log;
     }
 }
 
@@ -92,6 +127,8 @@ pub enum Row {
     RunNotice(String),
     /// The agent is working and nothing is streaming yet.
     Working,
+    /// What to do with a finished turn (retry, branch), named by the user message it answers.
+    TurnEnd(String),
 }
 
 /// The rows of the chat list, in order, and where each one is.
@@ -109,6 +146,7 @@ impl RowLayout {
         match (self.rows.get(ix), self.rows.get(ix + 1)) {
             (_, None) | (None, _) => 0.,
             (_, Some(Row::MessagePart(..))) => 0.,
+            (_, Some(Row::TurnEnd(_))) => 6.,
             (Some(cur), Some(next)) if step(cur) && (step(next) || matches!(next, Row::Working)) => 8.,
             (_, Some(Row::Message(_))) => 24.,
             _ => 16.,
@@ -180,6 +218,7 @@ impl RowLayout {
         for (offset, (at, row)) in notices.into_iter().enumerate() {
             rows.insert((at + offset).min(rows.len()), row);
         }
+        let mut rows = with_turn_ends(thread, rows);
         if thread.is_running() && !streaming_text(thread) {
             rows.push(Row::Working);
         }
@@ -229,6 +268,37 @@ impl RowLayout {
         }
         out
     }
+}
+
+/// Close every answered turn with a [`Row::TurnEnd`]. The last one stays open while the agent
+/// works or waits for an answer.
+fn with_turn_ends(thread: &Thread, rows: Vec<Row>) -> Vec<Row> {
+    let users: std::collections::HashSet<&str> =
+        thread.main_messages().filter(|m| m.role == Role::User).map(|m| m.id.as_str()).collect();
+    let mut out = Vec::with_capacity(rows.len() + users.len());
+    let mut turn: Option<(String, bool)> = None;
+    for row in rows {
+        match &row {
+            Row::Message(id) if users.contains(id.as_str()) => {
+                if let Some((user, true)) = turn.replace((id.clone(), false)) {
+                    out.push(Row::TurnEnd(user));
+                }
+            }
+            _ => {
+                if let Some((_, answered)) = &mut turn {
+                    *answered = true;
+                }
+            }
+        }
+        out.push(row);
+    }
+    if let Some((user, true)) = turn
+        && !thread.is_running()
+        && thread.pending_interrupts().is_empty()
+    {
+        out.push(Row::TurnEnd(user));
+    }
+    out
 }
 
 fn push_tool(thread: &Thread, call_id: &str, rows: &mut Vec<Row>) {
@@ -316,7 +386,12 @@ mod tests {
         );
         thread.apply(&events(&[r#"{"type":"RUN_ERROR","message":"boom"}"#])[0]);
         let layout = RowLayout::build(&thread);
-        assert_eq!(layout.rows.last(), Some(&Row::RunNotice("r1".into())));
+        assert_eq!(layout.rows[3..], [Row::RunNotice("r1".into()), Row::TurnEnd("u1".into())]);
+        // The next question leaves the finished turn as it is.
+        thread.add_user_message("u2", "and now?");
+        let next = RowLayout::build(&thread);
+        assert_eq!(next.rows[..5], layout.rows);
+        assert_eq!(next.rows[5..], [Row::Message("u2".into())]);
         assert_eq!(layout.position(&Row::ToolCall("c1".into())), Some(2));
     }
 }
