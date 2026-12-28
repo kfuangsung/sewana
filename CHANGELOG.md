@@ -3,6 +3,12 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
+## Unreleased
+
+- `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
+  set. Pass `--allow-unauthenticated` if something else controls access.
+- The port defaults to the `PORT` environment variable when it is set, else 8000.
+
 ## 0.1.1 (2026-12-28)
 
 Fixes for the Python package. The app and the crates are unchanged.
