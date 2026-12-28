@@ -101,7 +101,7 @@ mdbook serve docs          # http://localhost:3000, rebuilt on save
 2. `cargo package --workspace` and `uv build` (in `python/sewana`) must pass locally.
 3. Run the manual checklist (`docs/testing/manual-checklist.md`) on each OS.
 4. Tag `vX.Y.Z` and push the tag. `release.yml` checks the versions, builds the Python
-   dist and the desktop builds (Linux tarball + AppImage, macOS dmg, Windows zip), then
+   dist and the desktop builds (Linux tarball + AppImage, Windows zip), then
    waits for approval on the `release` environment before publishing crates and PyPI and
    creating a **draft** GitHub release.
 

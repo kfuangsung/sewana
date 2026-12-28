@@ -4,8 +4,6 @@
 #
 # Secrets (all optional: jobs skip signing when they are absent):
 #   CARGO_REGISTRY_TOKEN                          crates.io
-#   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD,
-#   APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   macOS sign + notarize
 #   WINDOWS_CERTIFICATE (base64 .pfx), WINDOWS_CERTIFICATE_PASSWORD        Windows signing
 # PyPI uses trusted publishing: register this repo + workflow + `release` environment on PyPI.
 name: release
@@ -63,8 +61,6 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -96,41 +92,6 @@ jobs:
             --desktop-file packaging/linux/dev.sewana.Sewana.desktop \
             --icon-file dev.sewana.Sewana.png --output appimage
           mv Sewana-*.AppImage "out/Sewana-$VERSION-x86_64.AppImage"
-
-      - name: macOS app bundle, signed and notarized when secrets are set
-        if: runner.os == 'macOS'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          app=Sewana.app
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" out
-          cp target/${{ matrix.target }}/release/sewana "$app/Contents/MacOS/"
-          sed "s/VERSION/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            echo "$APPLE_CERTIFICATE" | base64 --decode > cert.p12
-            security create-keychain -p ci build.keychain
-            security default-keychain -s build.keychain
-            security unlock-keychain -p ci build.keychain
-            security import cert.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-            security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
-            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app"
-          else
-            echo "::warning::No Apple certificate: the app is ad-hoc signed and Gatekeeper will warn."
-            codesign --force --sign - "$app"
-          fi
-          dmg="out/Sewana-$VERSION-${{ matrix.target }}.dmg"
-          hdiutil create -volname Sewana -srcfolder "$app" -ov -format UDZO "$dmg"
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
-            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-              --password "$APPLE_APP_PASSWORD" --wait
-            xcrun stapler staple "$dmg"
-          fi
 
       - name: Windows zip, signed when secrets are set
         if: runner.os == 'Windows'

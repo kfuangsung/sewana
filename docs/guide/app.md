@@ -38,14 +38,14 @@ with durations). A plain chat agent shows only the timeline.
 
 ## The window
 
-Drag the title bar to move the window; double-click it to maximize. F11 (Ctrl+Cmd+F on
-macOS) toggles fullscreen. The window reopens at the size it had when you quit, maximized
+Drag the title bar to move the window; double-click it to maximize. F11
+toggles fullscreen. The window reopens at the size it had when you quit, maximized
 if it was. On Linux desktops that draw their own title bars (KDE, for example) Sewana uses
 theirs; on GNOME it draws its own, with minimize, maximize and close.
 
 ## History
 
 Every conversation is saved to `threads.sqlite3` in the data directory
-(`~/.local/share/sewana` on Linux, `~/Library/Application Support/sewana` on macOS,
+(`~/.local/share/sewana` on Linux,
 `%LOCALAPPDATA%\sewana` on Windows; `SEWANA_HOME` overrides). Settings live in
 `settings.json` in the config directory.
