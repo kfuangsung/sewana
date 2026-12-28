@@ -112,8 +112,9 @@ Please read this before using Sewana with anything important.
   from there to any model provider or tool it uses, under their terms and at your cost. Some
   frameworks collect their own telemetry;
   [CrewAI does by default](docs/guide/frameworks/crewai.md).
-- **Stored unencrypted.** Chat history and saved bearer tokens are kept as plain, unencrypted
-  files on your computer.
+- **Stored unencrypted.** Chat history is kept in a plain, unencrypted file on your computer.
+  So are bearer tokens in version 0.1.0; later versions use the system keychain when there is
+  one.
 - **Going beyond your own machine.** `sewana serve` listens only on your computer by default.
   Before exposing it to a network, set a token (`--token` or `SEWANA_TOKEN`) and put HTTPS in
   front of it.
