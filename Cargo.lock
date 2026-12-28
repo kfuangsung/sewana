@@ -6926,7 +6926,7 @@ dependencies = [
 
 [[package]]
 name = "sewana-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6948,7 +6948,7 @@ dependencies = [
 
 [[package]]
 name = "sewana-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "json-patch",
  "pretty_assertions",
@@ -6959,7 +6959,7 @@ dependencies = [
 
 [[package]]
 name = "sewana-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "insta",
@@ -6972,7 +6972,7 @@ dependencies = [
 
 [[package]]
 name = "sewana-transport"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-channel",
  "bytes",
@@ -6989,7 +6989,7 @@ dependencies = [
 
 [[package]]
 name = "sewana-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "image",

@@ -3,7 +3,10 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
-## Unreleased
+## 0.3.0 (2026-12-28)
+
+Work with answers: edit, retry, compare and inspect them, attach files, and make the app and your
+agents look the way you like.
 
 - Edit a message, try an answer again, or branch into a new chat. Earlier versions are kept, and
   you can switch between them.
