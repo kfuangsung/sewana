@@ -1532,17 +1532,14 @@ fn screenshots() {
         let (c, ws_slot) = (client.clone(), slot.clone());
         let handle = cx
             .open_window(size(px(1280.), px(820.)), move |window, cx| {
-                let ws = cx.new(|cx| workspace_with(c, window, cx));
-                if dark {
-                    use gpui_kit::component::ThemeMode;
-                    let theme = crate::settings::ThemeChoice::Dark;
-                    crate::appearance::apply(
-                        &Settings { theme, ..Settings::default() },
-                        None,
-                        ThemeMode::Light,
-                        cx,
-                    );
-                }
+                let ws = cx.new(|cx| {
+                    let mut ws = workspace_with(c, window, cx);
+                    if dark {
+                        ws.settings.theme = crate::settings::ThemeChoice::Dark;
+                        ws.show_looks(cx);
+                    }
+                    ws
+                });
                 *ws_slot.borrow_mut() = Some(ws.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
             })
