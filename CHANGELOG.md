@@ -3,6 +3,11 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
+## Unreleased
+
+- `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
+  so a fresh install of 0.1.0 could not complete a run.
+
 ## 0.1.0 (2026-12-09)
 
 First release.
