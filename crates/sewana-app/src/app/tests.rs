@@ -7,6 +7,7 @@ use serde_json::json;
 use sewana_core::{Event, RunAgentInput};
 use sewana_store::{Attachment, Store, UserInput};
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
+use sewana_ui::ChatView;
 
 use super::{AgentClient, Parts, Workspace, tokens::TokenStore};
 use crate::{
@@ -547,6 +548,176 @@ fn a_chat_can_be_exported_opened_and_replayed(cx: &mut TestAppContext) {
 }
 
 /// Let the demo agent's pauses pass.
+/// Two agents side by side in a window. The left one is "Test agent".
+fn open_comparison(
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Workspace>, gpui_kit::Entity<Workspace>, Rc<FakeClient>) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = workspace_with(c, window, cx);
+                    ws.settings.connections.push(Connection::http("Rival", "http://127.0.0.1:10/"));
+                    ws
+                })
+            })
+        })
+        .expect("window");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let id = "compare-agent-http://127.0.0.1:10/";
+        point_at(id, window, cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+        window.render_frame(cx);
+    })
+    .expect("click");
+    let other = ws.read_with(cx, |ws, _| ws.comparison.as_ref().expect("comparison").other.clone());
+    (window, ws, other, client)
+}
+
+fn transcript(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) -> String {
+    ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.transcript())
+}
+
+/// Do what the buttons and the message box of a side do.
+fn act(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>, event: sewana_ui::ChatEvent) {
+    ws.update(cx, |ws, cx| ws.chat.update(cx, |_, cx| cx.emit(event)));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn two_agents_answer_the_same_message_side_by_side(cx: &mut TestAppContext) {
+    use sewana_ui::ChatEvent;
+
+    let (window, ws, other, client) = open_comparison(cx);
+    // Typed once, sent to both, each on its own thread.
+    cx.update_window(window, |_, window, cx| {
+        let chat = ws.read(cx).chat.clone();
+        ChatView::set_draft(&chat, "Which is faster?", window, cx);
+        window.render_frame(cx);
+        window.click("send", cx);
+    })
+    .expect("send");
+    cx.run_until_parked();
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0].0.thread_id, runs[1].0.thread_id);
+        let asked = |n: usize| serde_json::to_value(&runs[n].0.messages[0]).expect("json")["content"].clone();
+        assert_eq!((asked(0), asked(1)), (json!("Which is faster?"), json!("Which is faster?")));
+        let urls: Vec<String> = client.endpoints.borrow().iter().map(|e| format!("{e:?}")).collect();
+        assert!(urls[0].contains(":10/") && urls[1].contains(":9/"), "{urls:?}");
+    }
+
+    // One is done, the other is not: the next message waits for both.
+    answer(cx, &client, 1, "Me.");
+    act(cx, &ws, ChatEvent::Send("And now?".into()));
+    assert_eq!(client.runs.borrow().len(), 2);
+    assert!(ws.read_with(cx, |ws, _| ws.notice().is_some_and(|n| n.contains("both agents"))));
+    answer(cx, &client, 0, "No, me.");
+    act(cx, &ws, ChatEvent::Send("And now?".into()));
+    assert_eq!(client.runs.borrow().len(), 4);
+    assert!(transcript(cx, &ws).contains("Me.") && transcript(cx, &other).contains("No, me."));
+
+    // Stop stops both, and both chats say so.
+    for run in [2, 3] {
+        let (thread, id) = {
+            let runs = client.runs.borrow();
+            (runs[run].0.thread_id.clone(), runs[run].0.run_id.clone())
+        };
+        push(&client, run, &[ev(json!({"type": "RUN_STARTED", "threadId": thread, "runId": id}))], false);
+    }
+    cx.run_until_parked();
+    act(cx, &ws, ChatEvent::Cancel);
+    for side in [&ws, &other] {
+        assert!(side.read_with(cx, |ws, _| ws.active.as_ref().expect("run").handle.is_cancelled()));
+    }
+    for run in [2, 3] {
+        let tx = client.runs.borrow()[run].1.clone();
+        tx.try_send(RunUpdate::Failed(TransportError::Cancelled)).expect("send");
+    }
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+
+    // Closing the left side keeps the right one, which is an ordinary chat in its agent's history.
+    let kept = transcript(cx, &other);
+    act(cx, &ws, ChatEvent::Close);
+    assert_eq!(transcript(cx, &ws), kept);
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.comparison.is_none());
+        assert_eq!(ws.connection.as_ref().map(|c| c.name.as_str()), Some("Rival"));
+        assert_eq!(ws.threads().len(), 1);
+    });
+    ws.update(cx, |ws, cx| {
+        let left = ws.settings.connections[0].clone();
+        ws.select_connection(Some(left), cx);
+        assert_eq!(ws.threads().len(), 1, "the left side was saved too");
+    });
+}
+
+#[gpui_kit::test]
+fn the_second_side_answers_for_itself_and_ends_cleanly(cx: &mut TestAppContext) {
+    use sewana_ui::ChatEvent;
+
+    let (window, ws, other, client) = open_comparison(cx);
+    act(cx, &ws, ChatEvent::Send("Delete report.txt please.".into()));
+    answer(cx, &client, 1, "I can't.");
+    // Only the right agent asks for approval; its button resumes only its run.
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let leg: Vec<Event> = first_leg(golden("langgraph", "interrupt"))
+        .into_iter()
+        .map(|event| retarget(event, &thread, &run))
+        .collect();
+    stream(&client, 0, &leg);
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+    let call = other.read_with(cx, |ws, cx| {
+        let thread = &ws.model().read(cx).thread;
+        thread.tool_calls.iter().find(|c| c.name == "delete_file").expect("call").id.clone()
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(format!("approve-{call}"), cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    assert_eq!(client.runs.borrow().len(), 3);
+    assert_eq!(client.runs.borrow()[2].0.thread_id, thread);
+    assert!(client.runs.borrow()[2].0.resume.is_some());
+
+    // Opening another chat ends the comparison while the right side still runs: that run is
+    // stopped, and its history says so.
+    let left = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)).expect("thread");
+    ws.update(cx, |ws, cx| ws.open_thread(&left, cx));
+    assert!(ws.read_with(cx, |ws, _| ws.comparison.is_none()));
+    assert!(other.read_with(cx, |ws, _| ws.active.as_ref().expect("run").handle.is_cancelled()));
+    drop(other);
+    client.runs.borrow()[2]
+        .1
+        .try_send(RunUpdate::Failed(TransportError::Cancelled))
+        .expect("still listening");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    let log = ws.read_with(cx, |ws, _| ws.with_store(|store| store.log(&thread)));
+    let log = log.expect("store").expect("log");
+    assert!(!sewana_store::Thread::from_log(&thread, &log).is_running());
+    let last = serde_json::to_string(&log.last().expect("entry").0).expect("json");
+    assert!(last.contains("RUN_ERROR") && last.contains("cancelled"), "{last}");
+    // The composer is back to one agent.
+    act(cx, &ws, ChatEvent::Send("Still there?".into()));
+    assert_eq!(client.runs.borrow().len(), 4);
+}
+
 /// A picture with some shape to it, as PNG.
 fn picture(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::RgbImage::from_fn(width, height, |x, y| {
@@ -607,7 +778,7 @@ fn attached_files_reach_the_agent_every_time_and_are_stored_once(cx: &mut TestAp
 
     // Stored once, although it came back twice.
     let stored = ws.read_with(cx, |ws, _| {
-        let log = ws.store.as_ref().expect("store").log(&thread).expect("log");
+        let log = ws.with_store(|store| store.log(&thread)).expect("store").expect("log");
         log.iter().map(|(entry, _)| serde_json::to_string(entry).expect("json").len()).sum::<usize>()
     });
     assert!(size > 1_000 && stored < size * 4 / 3 + 2_500, "{stored} bytes for a file of {size}");
@@ -719,6 +890,8 @@ fn demo_screenshots() {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
+    let client = Rc::new(FakeClient::default());
+    let shared_client = client.clone();
     let slot = Rc::new(RefCell::new(None));
     let ws_slot = slot.clone();
     let handle = cx
@@ -727,7 +900,7 @@ fn demo_screenshots() {
                 settings: Settings::default(),
                 store: Some(Store::open_in_memory().expect("store")),
                 store_error: None,
-                client: Rc::new(FakeClient::default()),
+                client: shared_client,
                 tokens: Rc::new(FakeKeychain::default()),
                 persist_settings: false,
             };
@@ -834,6 +1007,37 @@ fn demo_screenshots() {
     });
     cx.run_until_parked();
     shot(&mut cx, "demo_form.png");
+    // Side by side: the demo agent, and a tool call from a recorded LangGraph agent.
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.connect_form = None;
+            let local = ws.settings.connections.iter().find(|c| c.kind != ConnectionKind::Demo).cloned();
+            ws.compare_with(&local.expect("local agent"), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "compare_empty.png");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            ws.chat.update(cx, |_, cx| cx.emit(sewana_ui::ChatEvent::Send("Show me a table".into())))
+        })
+    });
+    cx.run_until_parked();
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let events: Vec<Event> = first_leg(golden("langgraph", "tool_call"))
+        .into_iter()
+        .filter(|e| !matches!(e, Event::MessagesSnapshot(_)))
+        .map(|e| retarget(e, &thread, &run))
+        .collect();
+    stream(&client, 0, &events);
+    for _ in 0..300 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    shot(&mut cx, "compare_done.png");
 }
 
 fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {

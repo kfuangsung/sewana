@@ -13,6 +13,8 @@ version numbers.
   reports them. PydanticAI agents now do; `adapt(agent, include_usage=False)` turns it off.
 - Attach images, PDFs and text files to a message: with the paperclip button, by pasting, or by
   dropping them on the chat. Up to 10 MB per message.
+- Compare two agents side by side: one message goes to both, and each side shows its time, tool
+  calls and tokens.
 
 ## 0.2.0 (2026-12-28)
 

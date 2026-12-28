@@ -5,12 +5,13 @@
 //! it in batches, appends each batch to the SQLite log and applies it to the thread model,
 //! which notifies the views once per batch.
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
     AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
+    assets::IconName as MoreIcons,
     component::{
         ActiveTheme, IconName, Sizable, StyledExt, Theme, ThemeMode, TitleBar,
         button::{Button, ButtonVariants},
@@ -35,9 +36,11 @@ use crate::{
     tail::now_ms,
 };
 
+mod compare;
 mod recordings;
 mod tokens;
 
+use compare::Comparison;
 use recordings::Replay;
 use tokens::{Keychain, TokenStore};
 
@@ -94,8 +97,11 @@ pub struct Workspace {
     waiting_for_token: Option<(String, Option<UserInput>)>,
     /// Write settings changes to disk (off in tests).
     persist_settings: bool,
-    store: Option<Store>,
+    store: Option<Rc<RefCell<Store>>>,
     client: Rc<dyn AgentClient>,
+    /// This is the second side of a comparison.
+    beside: bool,
+    comparison: Option<Comparison>,
     connection: Option<Connection>,
     agent_info: HashMap<String, AgentInfo>,
     threads: Vec<ThreadSummary>,
@@ -145,8 +151,20 @@ impl Workspace {
     }
 
     /// Build a workspace from explicit parts (tests use an in-memory store).
-    pub fn with_parts(parts: Parts, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Parts { settings, store, store_error, client, tokens, persist_settings } = parts;
+    pub fn with_parts(mut parts: Parts, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = parts.store.take().map(|store| Rc::new(RefCell::new(store)));
+        Self::build(parts, store, false, window, cx)
+    }
+
+    /// `store` takes the place of the one in `parts`: the sides of a comparison share it.
+    fn build(
+        parts: Parts,
+        store: Option<Rc<RefCell<Store>>>,
+        beside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Parts { settings, store: _, store_error, client, tokens, persist_settings } = parts;
         let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
         let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
         let panel = cx.new(|cx| {
@@ -186,6 +204,8 @@ impl Workspace {
             persist_settings,
             store,
             client,
+            beside,
+            comparison: None,
             connection: None,
             agent_info: HashMap::new(),
             threads: Vec::new(),
@@ -202,8 +222,10 @@ impl Workspace {
             notice_is_reachability: false,
             _subscriptions: subscriptions,
         };
-        apply_theme(workspace.settings.theme, window, cx);
-        workspace.migrate_tokens(cx);
+        if !beside {
+            apply_theme(workspace.settings.theme, window, cx);
+            workspace.migrate_tokens(cx);
+        }
         workspace.select_connection(connection, cx);
         workspace
     }
@@ -239,15 +261,18 @@ impl Workspace {
 
     fn refresh_threads(&mut self) {
         let connection = self.connection.as_ref().map(|c| c.id.clone());
-        self.threads = match (&self.store, connection) {
-            (Some(store), Some(id)) => store.list_threads(Some(&id)).unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let threads = connection.and_then(|id| self.with_store(|store| store.list_threads(Some(&id))));
+        self.threads = threads.and_then(Result::ok).unwrap_or_default();
         self.root = self.thread_id.as_deref().and_then(|id| self.root_of(id));
     }
 
     fn root_of(&self, thread_id: &str) -> Option<String> {
-        self.store.as_ref()?.root(thread_id).ok()
+        self.with_store(|store| store.root(thread_id))?.ok()
+    }
+
+    /// Use the history; `None` if it is off.
+    fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> R) -> Option<R> {
+        self.store.as_ref().map(|store| f(&mut store.borrow_mut()))
     }
 
     /// The title of the chat shown, once it has one.
@@ -257,8 +282,19 @@ impl Workspace {
     }
 
     fn update_header(&mut self, cx: &mut Context<Self>) {
-        let title = self.chat_title().unwrap_or_else(|| "New chat".into());
+        let mut title = self.chat_title().unwrap_or_else(|| "New chat".into());
+        let compared = self.is_compared();
         let subtitle = match &self.connection {
+            // Side by side, what matters is who answered and at what cost.
+            Some(c) if compared => {
+                title = c.name.clone();
+                let framework = self.agent_info.get(&c.id).map(|info| info.framework.clone());
+                let idle = self.active.is_none();
+                let result =
+                    idle.then(|| sewana_ui::last_answer_label(&self.model.read(cx).thread)).flatten();
+                let parts = [framework.filter(|f| !f.is_empty()), result];
+                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+            }
             Some(c) => match self.agent_info.get(&c.id) {
                 Some(info) if !info.framework.is_empty() => {
                     format!("{} · {} · {}", c.name, info.framework, c.describe())
@@ -269,21 +305,28 @@ impl Workspace {
         };
         let connected = self.connection.is_some();
         let history = self.store.is_some();
-        let demo = self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
+        let beside = self.beside;
+        let demo = !beside && self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
         self.chat.update(cx, |chat, cx| {
             if demo {
-                chat.set_welcome(crate::demo::WELCOME, crate::demo::SUGGESTIONS, cx);
+                // Side by side, the message also goes to a real agent.
+                let text = if compared { sewana_ui::DEFAULT_WELCOME } else { crate::demo::WELCOME };
+                chat.set_welcome(text, crate::demo::SUGGESTIONS, cx);
             } else {
                 chat.set_welcome(sewana_ui::DEFAULT_WELCOME, [""; 0], cx);
             }
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
-            chat.set_rewindable(history, cx);
+            // An edit on one side would leave the two answering different questions.
+            chat.set_rewindable(history && !compared, cx);
+            chat.set_closable(compared, cx);
+            chat.set_composer_visible(!beside, cx);
             chat.set_attachable(true, cx);
         });
     }
 
     pub fn select_connection(&mut self, connection: Option<Connection>, cx: &mut Context<Self>) {
+        self.end_comparison(cx);
         if let Some(c) = &connection
             && self.settings.last_connection.as_deref() != Some(&c.id)
         {
@@ -347,13 +390,18 @@ impl Workspace {
         self.model.update(cx, |model, cx| model.replace(thread, cx));
         self.update_versions(cx);
         self.update_header(cx);
+        if let Some(comparison) = &self.comparison {
+            comparison.other.clone().update(cx, |other, cx| other.new_chat(cx));
+        }
+        self.sync_comparison(cx);
         cx.notify();
     }
 
     pub fn open_thread(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(store) = &self.store else { return };
-        match store.log(id) {
+        let Some(log) = self.with_store(|store| store.log(id)) else { return };
+        match log {
             Ok(log) => {
+                self.end_comparison(cx);
                 self.replay = None;
                 self.thread_id = Some(id.to_string());
                 self.answers.clear();
@@ -373,9 +421,7 @@ impl Workspace {
             self.notify_error("Stop the run before deleting this chat.", cx);
             return;
         }
-        if let Some(store) = &self.store
-            && let Err(err) = store.delete_thread(id)
-        {
+        if let Some(Err(err)) = self.with_store(|store| store.delete_thread(id)) {
             self.notify_error(format!("Could not delete: {err}"), cx);
         }
         let shown = self.root.is_some() && self.root == root;
@@ -406,12 +452,14 @@ impl Workspace {
             return;
         }
         match event {
-            ChatEvent::Send(input) => self.send(input, cx),
+            ChatEvent::Send(input) => self.send_to_both(input, cx),
             ChatEvent::Cancel => {
-                if let Some(run) = &self.active {
-                    run.handle.cancel();
+                self.cancel(cx);
+                if let Some(comparison) = &self.comparison {
+                    comparison.other.clone().update(cx, |other, cx| other.cancel(cx));
                 }
             }
+            ChatEvent::Close => self.keep_other_side(cx),
             ChatEvent::Answer { interrupt_id, approved } => {
                 self.answers.insert(interrupt_id, approved);
                 self.maybe_resume(cx);
@@ -430,10 +478,8 @@ impl Workspace {
     }
 
     fn versions(&self) -> Vec<Variants> {
-        match (&self.store, &self.thread_id) {
-            (Some(store), Some(id)) => store.variants(id).unwrap_or_default(),
-            _ => Vec::new(),
-        }
+        let variants = self.thread_id.as_ref().and_then(|id| self.with_store(|store| store.variants(id)));
+        variants.and_then(Result::ok).unwrap_or_default()
     }
 
     fn update_versions(&mut self, cx: &mut Context<Self>) {
@@ -459,12 +505,13 @@ impl Workspace {
             self.notify_error("Wait for the current run to finish, or stop it.", cx);
             return false;
         }
-        let (Some(store), Some(from)) = (&mut self.store, &self.thread_id) else {
+        let id = new_id("thread");
+        let copied = self.thread_id.as_ref().and_then(|from| self.with_store(|store| copy(store, from, &id)));
+        let Some(copied) = copied else {
             self.notify_error("This needs the chat history, which is off.", cx);
             return false;
         };
-        let id = new_id("thread");
-        if let Err(err) = copy(store, from, &id) {
+        if let Err(err) = copied {
             self.notify_error(format!("Could not copy the chat: {err}"), cx);
             return false;
         }
@@ -508,8 +555,7 @@ impl Workspace {
         }
         let id = self.model.read(cx).thread.id.clone();
         let connection = self.connection.as_ref().map(|c| c.id.clone()).unwrap_or_default();
-        if let Some(store) = &self.store
-            && let Err(err) = store.create_thread(&id, None, &connection, now_ms())
+        if let Some(Err(err)) = self.with_store(|store| store.create_thread(&id, None, &connection, now_ms()))
         {
             self.notify_error(format!("This chat will not be saved: {err}"), cx);
         }
@@ -518,9 +564,7 @@ impl Workspace {
     }
 
     fn persist(&mut self, thread_id: &str, entries: &[(LogEntry, Option<u64>)], cx: &mut Context<Self>) {
-        if let Some(store) = &mut self.store
-            && let Err(err) = store.append(thread_id, entries)
-        {
+        if let Some(Err(err)) = self.with_store(|store| store.append(thread_id, entries)) {
             self.notice = Some((format!("Saving failed: {err}").into(), true));
             cx.notify();
         }
@@ -552,9 +596,8 @@ impl Workspace {
         let first =
             self.model.read(cx).thread.main_messages().filter(|m| m.role == sewana_store::Role::User).count()
                 == 1;
-        if first && let (Some(store), Some(title)) = (&self.store, self.model.read(cx).thread.derived_title())
-        {
-            let _ = store.rename_thread(&thread_id, &title);
+        if first && let Some(title) = self.model.read(cx).thread.derived_title() {
+            self.with_store(|store| store.rename_thread(&thread_id, &title));
         }
         self.refresh_threads();
         self.update_header(cx);
@@ -621,11 +664,18 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 ws.active = None;
                 ws.refresh_threads();
+                if ws.is_compared() {
+                    ws.update_header(cx);
+                }
+                ws.sync_comparison(cx);
                 cx.notify();
             });
         });
         let root = self.root_of(&thread_id);
         self.active = Some(ActiveRun { root, handle, _task: task });
+        if self.is_compared() {
+            self.update_header(cx); // without the last answer's numbers
+        }
         cx.notify();
     }
 
@@ -722,7 +772,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Select the HTTP agent at `url`, saving it if it is new.
     /// Save `connection` (replacing one with the same id) and switch to it.
     pub fn add_connection(&mut self, connection: Connection, cx: &mut Context<Self>) {
         match self.settings.connections.iter_mut().find(|c| c.id == connection.id) {
@@ -733,6 +782,7 @@ impl Workspace {
         self.select_connection(Some(connection), cx);
     }
 
+    /// Select the HTTP agent at `url`, saving it if it is new.
     pub fn connect_url(&mut self, url: &str, cx: &mut Context<Self>) {
         let connection = match self.settings.connections.iter().find(|c| c.id == url) {
             Some(existing) => existing.clone(),
@@ -758,6 +808,8 @@ impl Workspace {
         if self.connection.as_ref().is_some_and(|c| c.id == id) {
             let next = self.settings.connections.first().cloned();
             self.select_connection(next, cx);
+        } else if self.compared_with(cx).is_some_and(|c| c.id == id) {
+            self.end_comparison(cx);
         }
         cx.notify();
     }
@@ -765,6 +817,7 @@ impl Workspace {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let selected = self.connection.as_ref().map(|c| c.id.clone());
+        let other = self.compared_with(cx).map(|c| c.id);
         let current = self.root.clone();
         let item = |id: SharedString, selected: bool| {
             h_flex()
@@ -829,8 +882,10 @@ impl Workspace {
                             ),
                     )
                     .children(connections.into_iter().map(|c| {
-                        let is_selected = selected.as_deref() == Some(c.id.as_str());
+                        let is_current = selected.as_deref() == Some(c.id.as_str());
+                        let is_selected = is_current || other.as_deref() == Some(c.id.as_str());
                         let pick = c.clone();
+                        let compare = c.clone();
                         let remove_id = c.id.clone();
                         let icon = match c.kind {
                             crate::connections::ConnectionKind::Http { .. } => IconName::Globe,
@@ -840,6 +895,24 @@ impl Workspace {
                         item(SharedString::from(format!("agent-{}", c.id)), is_selected)
                             .child(icon)
                             .child(div().flex_1().truncate().child(SharedString::from(c.name.clone())))
+                            .when(!is_selected && selected.is_some(), |el| {
+                                el.child(
+                                    div().invisible().group_hover("item", |s| s.visible()).child(
+                                        Button::new(SharedString::from(format!("compare-agent-{}", c.id)))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(MoreIcons::Columns2)
+                                            .tooltip("Compare with the current agent")
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.compare_with(&compare, window, cx);
+                                                    ChatView::focus_composer(&this.chat, window, cx);
+                                                },
+                                            )),
+                                    ),
+                                )
+                            })
                             .child(
                                 div().invisible().group_hover("item", |s| s.visible()).child(
                                     Button::new(SharedString::from(format!("remove-agent-{}", c.id)))
@@ -960,7 +1033,8 @@ type App = gpui_kit::App;
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let show_panel = self.settings.show_side_panels && !self.panel.read(cx).is_empty(cx);
+        let show_panel =
+            self.settings.show_side_panels && self.comparison.is_none() && !self.panel.read(cx).is_empty(cx);
         let notice = self.notice.clone().map(|(text, is_error)| {
             h_flex()
                 .gap_2()
@@ -977,6 +1051,15 @@ impl Render for Workspace {
                     }),
                 ))
         });
+        if self.beside {
+            return v_flex()
+                .size_full()
+                .border_l_1()
+                .border_color(theme.border)
+                .children(notice)
+                .child(div().flex_1().min_h_0().child(self.chat.clone()))
+                .into_any_element();
+        }
         let overlay = self.connect_form.as_ref().map(|(form, _)| {
             div()
                 .id("connect-overlay")
@@ -1019,6 +1102,7 @@ impl Render for Workspace {
             .children(title_bar)
             .child(body)
             .children(overlay)
+            .into_any_element()
     }
 }
 

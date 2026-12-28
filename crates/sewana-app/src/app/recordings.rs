@@ -131,21 +131,20 @@ impl Workspace {
 
     fn add_recording(&mut self, recording: Recording, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let Some(connection) = &self.connection else { anyhow::bail!("add or pick an agent first") };
-        let Some(store) = &mut self.store else { anyhow::bail!("the chat history is off") };
+        let Some(store) = self.store.clone() else { anyhow::bail!("the chat history is off") };
         let (id, now) = (new_id("thread"), now_ms());
         // The list sorts by time: a file must not claim to be from the future.
         let entries: Vec<TimedEntry> =
             recording.entries.into_iter().map(|(entry, at)| (entry, at.map(|at| at.min(now)))).collect();
-        store.create_thread(&id, None, &connection.id, now)?;
-        if let Err(err) = store.append(&id, &entries) {
-            let _ = store.delete_thread(&id);
+        store.borrow().create_thread(&id, None, &connection.id, now)?;
+        let added = store.borrow_mut().append(&id, &entries);
+        if let Err(err) = added {
+            let _ = store.borrow().delete_thread(&id);
             return Err(err.into());
         }
         self.open_thread(&id, cx);
         let title = recording.title.or_else(|| self.model.read(cx).thread.derived_title());
-        if let Some(store) = &self.store {
-            store.rename_thread(&id, title.as_deref().unwrap_or("Opened chat"))?;
-        }
+        store.borrow().rename_thread(&id, title.as_deref().unwrap_or("Opened chat"))?;
         self.notice = None;
         self.refresh_threads();
         self.update_header(cx);

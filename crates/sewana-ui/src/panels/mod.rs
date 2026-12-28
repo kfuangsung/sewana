@@ -5,6 +5,8 @@
 mod events;
 mod timeline;
 
+pub use timeline::last_answer_label;
+
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,

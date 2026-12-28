@@ -6,9 +6,9 @@ mod attachments;
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
+    AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
     assets::IconName as MoreIcons,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
@@ -45,6 +45,8 @@ pub enum ChatEvent {
     /// It carries files only from an [attachable](ChatView::set_attachable) chat.
     Send(UserInput),
     Cancel,
+    /// The close button of a [closable](ChatView::set_closable) chat.
+    Close,
     /// Answer one pending interrupt.
     Answer {
         interrupt_id: String,
@@ -106,6 +108,12 @@ pub struct ChatView {
     pictures: HashMap<usize, attachments::Picture>,
     /// Versions to switch between, by user message (0 is the first): shown version, count.
     versions: HashMap<usize, (usize, usize)>,
+    /// Shown to the right of the conversation, above the same composer.
+    beside: Option<AnyView>,
+    composer_visible: bool,
+    closable: bool,
+    /// Something besides this thread is still running.
+    busy: bool,
     title: SharedString,
     subtitle: SharedString,
     connected: bool,
@@ -158,6 +166,10 @@ impl ChatView {
             reading: 0,
             pictures: HashMap::new(),
             versions: HashMap::new(),
+            beside: None,
+            composer_visible: true,
+            closable: false,
+            busy: false,
             title: "New chat".into(),
             subtitle: SharedString::default(),
             connected: true,
@@ -186,6 +198,36 @@ impl ChatView {
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         self.connected = connected;
         cx.notify();
+    }
+
+    /// Show another view, such as a second chat, to the right of the conversation. The composer
+    /// stays below both.
+    pub fn set_beside(&mut self, view: Option<AnyView>, cx: &mut Context<Self>) {
+        self.beside = view;
+        cx.notify();
+    }
+
+    pub fn set_composer_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.composer_visible = visible;
+        cx.notify();
+    }
+
+    /// Show a close button in the header.
+    pub fn set_closable(&mut self, closable: bool, cx: &mut Context<Self>) {
+        self.closable = closable;
+        cx.notify();
+    }
+
+    /// Hold back sending, and offer to stop, although this thread may be idle.
+    pub fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.busy != busy {
+            self.busy = busy;
+            cx.notify();
+        }
+    }
+
+    fn is_running(&self, cx: &App) -> bool {
+        self.busy || self.model.read(cx).thread.is_running()
     }
 
     /// Offer to edit messages, retry answers and branch. Off by default: it is for apps that keep
@@ -291,7 +333,7 @@ impl ChatView {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
         let nothing = text.is_empty() && self.attachments.is_empty();
-        if nothing || self.reading > 0 || !self.connected || self.model.read(cx).thread.is_running() {
+        if nothing || self.reading > 0 || !self.connected || self.is_running(cx) {
             return;
         }
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
@@ -947,8 +989,7 @@ impl Focusable for ChatView {
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let thread = &self.model.read(cx).thread;
-        let running = thread.is_running();
+        let running = self.is_running(cx);
         let empty = self.layout.is_empty();
         let view = cx.entity().downgrade();
         let list = MessageScroller::new("chat-list", self.scroller.clone(), move |ix, window, cx| {
@@ -974,7 +1015,17 @@ impl Render for ChatView {
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child(self.subtitle.clone()),
-            );
+            )
+            .when(self.closable, |el| {
+                el.child(
+                    Button::new("close-chat")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Close)
+                        .tooltip("Close this side")
+                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ChatEvent::Close))),
+                )
+            });
 
         let send = if running {
             Button::new("stop")
@@ -1011,6 +1062,32 @@ impl Render for ChatView {
                 .child(h_flex().justify_between().gap_2().child(attach).child(send)),
         );
 
+        let conversation = div().flex_1().min_h_0().relative().child(list).when(empty, |el| {
+            el.child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .text_color(theme.muted_foreground)
+                    .child(div().text_2xl().child(IconName::Bot))
+                    .px_4()
+                    .child(div().text_sm().text_center().child(self.welcome.clone()))
+                    .children(self.suggestions.iter().enumerate().map(|(ix, text)| {
+                        let message = text.clone();
+                        Button::new(("suggestion", ix))
+                            .small()
+                            .outline()
+                            .label(text.clone())
+                            .disabled(!self.connected || running)
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(ChatEvent::Send(message.as_ref().into()))
+                            }))
+                    })),
+            )
+        });
+        let chat = v_flex().flex_1().min_w_0().h_full().child(header).child(conversation);
         v_flex()
             .id("chat-view")
             .size_full()
@@ -1022,33 +1099,15 @@ impl Render for ChatView {
                     }),
                 )
             })
-            .child(header)
-            .child(div().flex_1().min_h_0().relative().child(list).when(empty, |el| {
-                el.child(
-                    v_flex()
-                        .absolute()
-                        .inset_0()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .text_color(theme.muted_foreground)
-                        .child(div().text_2xl().child(IconName::Bot))
-                        .px_4()
-                        .child(div().text_sm().text_center().child(self.welcome.clone()))
-                        .children(self.suggestions.iter().enumerate().map(|(ix, text)| {
-                            let message = text.clone();
-                            Button::new(("suggestion", ix))
-                                .small()
-                                .outline()
-                                .label(text.clone())
-                                .disabled(!self.connected)
-                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(ChatEvent::Send(message.as_ref().into()))
-                                }))
-                        })),
-                )
-            }))
-            .child(composer)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(chat)
+                    .children(self.beside.clone().map(|view| div().flex_1().min_w_0().h_full().child(view))),
+            )
+            .when(self.composer_visible, |el| el.child(composer))
     }
 }
 

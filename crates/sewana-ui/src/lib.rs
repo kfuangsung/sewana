@@ -17,5 +17,5 @@ pub mod renderers;
 pub use assets::Assets;
 pub use chat_view::{ChatEvent, ChatView, DEFAULT_WELCOME, approval_payload};
 pub use model::{Row, RowLayout, ThreadChanged, ThreadModel};
-pub use panels::{PanelEvent, PanelTab, SidePanel};
+pub use panels::{PanelEvent, PanelTab, SidePanel, last_answer_label};
 pub use renderers::{ToolRenderFn, ToolRenderers};

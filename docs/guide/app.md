@@ -57,6 +57,22 @@ Files are saved in the chat history on your computer and sent to the agent again
 message in that chat, like the rest of the conversation. If the agent is behind a proxy or on a
 cloud service, its limit on request size applies to the whole chat.
 
+## Compare two agents
+
+Point at another agent in the sidebar and press the two-columns button. A new chat opens with your
+current agent on the left and that one on the right, and each message you send goes to both.
+
+- When an answer is done, the top of its side shows how long it took, the number of tool calls,
+  and the tokens and model if the agent reports them. Time spent waiting for your approval is not
+  counted. Both agents run at once, so two on the same computer can slow each other down.
+- Approvals are separate: you answer each agent on its own side.
+- The next message can be sent once both are done. **Stop** stops both.
+- **×** closes one side, and the other continues as a normal chat. Opening another chat or agent
+  ends the comparison too, and stops the right side if it is still running.
+
+Both chats are saved, each under its own agent, but not as a pair. To see the panels, or to edit or
+retry a message, open one of them on its own.
+
 ## Approvals
 
 When the agent pauses for you, the tool card turns amber with **Approve / Reject**. Once
