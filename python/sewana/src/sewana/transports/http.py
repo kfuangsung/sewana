@@ -13,6 +13,7 @@ from __future__ import annotations
 import hmac
 import html
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from ag_ui.core import RunAgentInput
@@ -20,7 +21,26 @@ from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 
 from sewana.adapters import AgentAdapter
-from sewana.transports import agent_info, encode_json, guarded_run
+from sewana.transports import agent_info, guarded_run
+from sewana.transports.runs import LiveRun
+
+
+class _EventStream(StreamingResponse):
+    """An SSE response that calls ``on_close`` however it ends, disconnects included."""
+
+    def __init__(self, content: Any, *, on_close: Callable[[], None]) -> None:
+        super().__init__(
+            content,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+        self._on_close = on_close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_close()
 
 
 def _auth_dependency(token: str | None):
@@ -42,18 +62,15 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
     auth = [Depends(_auth_dependency(token))]
 
     @router.post(base or "/", dependencies=auth)
-    async def run(run_input: RunAgentInput, request: Request) -> StreamingResponse:
-        async def frames():
-            async for event in guarded_run(adapter, run_input):
-                if await request.is_disconnected():
-                    break  # client cancelled: closing the generator cancels the agent run
-                yield f"data: {encode_json(event)}\n\n"
+    async def run(run_input: RunAgentInput) -> StreamingResponse:
+        live = LiveRun(guarded_run(adapter, run_input))
 
-        return StreamingResponse(
-            frames(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+        async def frames():
+            async for event in live.follow():
+                yield ": keep-alive\n\n" if event is None else f"data: {event}\n\n"
+
+        # Hanging up is how a client cancels.
+        return _EventStream(frames(), on_close=live.cancel)
 
     @router.get(base or "/", response_model=None, dependencies=auth)
     async def about(request: Request) -> dict[str, Any] | HTMLResponse:

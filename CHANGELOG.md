@@ -12,6 +12,8 @@ version numbers.
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
+- Quiet runs stay connected: the server sends a keep-alive every 15 seconds, so proxies and
+  the app's own 5-minute limit no longer cut off an agent that is thinking.
 
 ## 0.1.0 (2026-12-09)
 
