@@ -5,10 +5,6 @@ version numbers.
 
 ## Unreleased
 
-- `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
-  so a fresh install of 0.1.0 could not complete a run.
-- `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
-  it no longer names the agent.
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
@@ -20,6 +16,15 @@ version numbers.
 - Bearer tokens move from `settings.json` to the system keychain (macOS Keychain, Windows
   Credential Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
   a keychain they stay in the file, which only your user can now read.
+
+## 0.1.1 (2026-12-28)
+
+Fixes for the Python package. The app and the crates are unchanged.
+
+- `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
+  so a fresh install of 0.1.0 could not complete a run.
+- `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
+  it no longer names the agent.
 
 ## 0.1.0 (2026-12-09)
 

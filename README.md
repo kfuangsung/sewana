@@ -93,8 +93,8 @@ The [capability matrix](docs/capabilities.md) has the details. CrewAI and LlamaI
 Python 3.11 to 3.13.
 
 > [!WARNING]
-> **CrewAI:** a fresh install currently picks a pydantic version that makes CrewAI runs
-> crash. Until this is fixed, install it with `pip install "sewana[crewai]" "pydantic<2.13"`.
+> **CrewAI with version 0.1.0:** a fresh install picks a pydantic version that makes CrewAI runs
+> crash. Use 0.1.1 or later, or install it with `pip install "sewana[crewai]" "pydantic<2.13"`.
 
 ## Good to know
 
