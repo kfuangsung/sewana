@@ -28,6 +28,21 @@ Enter sends, Shift+Enter adds a line, **Stop** cancels a run. Answers stream as 
 with tables and highlighted code. Tool calls appear as cards: click one for its arguments
 and result. Some tools have richer cards (plans, file writes, edits, subagent tasks).
 
+## Edit, retry and branch
+
+- **Edit** a message with the pencil that appears when you point at it. Enter sends it, Escape
+  leaves it as it was.
+- **Try again** (the circular arrows under an answer) sends the same message once more.
+- **Branch** (next to it) starts a new chat from everything up to that answer.
+
+Editing and trying again keep the old version. **‹ 1 / 2 ›** under the message switches between
+them, and each version can be continued. In the sidebar they are one chat, and deleting it
+deletes every version.
+
+The agent gets a new thread each time, with the messages and shared state from before that point.
+What it did in the outside world is not undone: files it changed stay changed, and tools it runs
+again really run again.
+
 ## Approvals
 
 When the agent pauses for you, the tool card turns amber with **Approve / Reject**. Once

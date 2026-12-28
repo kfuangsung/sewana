@@ -3,6 +3,11 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
+## Unreleased
+
+- Edit a message, try an answer again, or branch into a new chat. Earlier versions are kept, and
+  you can switch between them.
+
 ## 0.2.0 (2026-12-28)
 
 Run agents in the cloud and use them from your desktop, plus a built-in demo.

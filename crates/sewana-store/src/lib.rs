@@ -31,7 +31,7 @@ pub mod thread;
 pub mod transcript;
 
 pub use capabilities::Capabilities;
-pub use persist::{LogEntry, PersistError, Store, ThreadSummary};
+pub use persist::{LogEntry, PersistError, Store, ThreadSummary, Variants};
 pub use reducer::Change;
 pub use thread::{
     ChatMessage, Issue, Role, RunState, RunStatus, Stamp, StepState, SubagentState, SubagentStatus, Thread,

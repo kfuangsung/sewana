@@ -169,5 +169,8 @@ fn a_failed_run_shows_a_notice(cx: &mut TestAppContext) {
         ],
     );
     let rows = h.chat.read_with(cx, |chat, _| chat.rows().to_vec());
-    assert_eq!(rows, vec![Row::Message("user-1".into()), Row::RunNotice("r1".into())]);
+    // A failed turn can be tried again, like any finished one.
+    let expected =
+        vec![Row::Message("user-1".into()), Row::RunNotice("r1".into()), Row::TurnEnd("user-1".into())];
+    assert_eq!(rows, expected);
 }

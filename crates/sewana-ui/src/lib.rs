@@ -7,12 +7,14 @@
 //!   the agent feeds it.
 //! - [`ToolRenderers`]: custom card bodies per tool name.
 
+pub mod assets;
 pub mod chat_view;
 pub mod markdown;
 pub mod model;
 pub mod panels;
 pub mod renderers;
 
+pub use assets::Assets;
 pub use chat_view::{ChatEvent, ChatView, DEFAULT_WELCOME, approval_payload};
 pub use model::{Row, RowLayout, ThreadChanged, ThreadModel};
 pub use panels::{PanelTab, SidePanel};

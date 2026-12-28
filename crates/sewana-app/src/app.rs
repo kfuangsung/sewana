@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use serde_json::json;
 use sewana_core::{Event, ResumeEntry};
-use sewana_store::{LogEntry, Store, Thread, ThreadSummary};
+use sewana_store::{LogEntry, PersistError, Store, Thread, ThreadSummary, Variants};
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport, TransportError};
 use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
@@ -79,7 +79,8 @@ impl AgentClient for Transport {
 
 /// A run in flight, and the task draining its updates.
 struct ActiveRun {
-    thread_id: String,
+    /// The first version of the chat it runs in.
+    root: Option<String>,
     handle: Rc<RunHandle>,
     _task: Task<()>,
 }
@@ -98,6 +99,8 @@ pub struct Workspace {
     threads: Vec<ThreadSummary>,
     /// The thread shown; `None` until the first message of a new chat is sent.
     thread_id: Option<String>,
+    /// The first version of the chat shown; versions share one row in the list.
+    root: Option<String>,
     model: Entity<ThreadModel>,
     chat: Entity<ChatView>,
     panel: Entity<SidePanel>,
@@ -175,6 +178,7 @@ impl Workspace {
             agent_info: HashMap::new(),
             threads: Vec::new(),
             thread_id: None,
+            root: None,
             model,
             chat,
             panel,
@@ -226,15 +230,21 @@ impl Workspace {
             (Some(store), Some(id)) => store.list_threads(Some(&id)).unwrap_or_default(),
             _ => Vec::new(),
         };
+        self.root = self.thread_id.as_deref().and_then(|id| self.root_of(id));
+    }
+
+    fn root_of(&self, thread_id: &str) -> Option<String> {
+        self.store.as_ref()?.root(thread_id).ok()
+    }
+
+    /// The title of the chat shown, once it has one.
+    fn chat_title(&self) -> Option<String> {
+        let root = self.root.as_ref()?;
+        self.threads.iter().find(|t| &t.root == root)?.title.clone()
     }
 
     fn update_header(&mut self, cx: &mut Context<Self>) {
-        let title = self
-            .thread_id
-            .as_ref()
-            .and_then(|id| self.threads.iter().find(|t| &t.id == id))
-            .and_then(|t| t.title.clone())
-            .unwrap_or_else(|| "New chat".into());
+        let title = self.chat_title().unwrap_or_else(|| "New chat".into());
         let subtitle = match &self.connection {
             Some(c) => match self.agent_info.get(&c.id) {
                 Some(info) if !info.framework.is_empty() => {
@@ -245,6 +255,7 @@ impl Workspace {
             None => "No agent selected".into(),
         };
         let connected = self.connection.is_some();
+        let history = self.store.is_some();
         let demo = self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
         self.chat.update(cx, |chat, cx| {
             if demo {
@@ -254,6 +265,7 @@ impl Workspace {
             }
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
+            chat.set_rewindable(history, cx);
         });
     }
 
@@ -314,9 +326,11 @@ impl Workspace {
 
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.thread_id = None;
+        self.root = None;
         self.answers.clear();
         let thread = Thread::new(new_id("thread"));
         self.model.update(cx, |model, cx| model.replace(thread, cx));
+        self.update_versions(cx);
         self.update_header(cx);
         cx.notify();
     }
@@ -328,6 +342,8 @@ impl Workspace {
                 self.thread_id = Some(id.to_string());
                 self.answers.clear();
                 self.model.update(cx, |model, cx| model.replace(thread, cx));
+                self.refresh_threads();
+                self.update_versions(cx);
                 self.update_header(cx);
             }
             Err(err) => self.notify_error(format!("Could not open that chat: {err}"), cx),
@@ -336,7 +352,8 @@ impl Workspace {
     }
 
     fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.active.as_ref().is_some_and(|run| run.thread_id == id) {
+        let root = self.root_of(id);
+        if self.active.as_ref().is_some_and(|run| run.root == root) {
             self.notify_error("Stop the run before deleting this chat.", cx);
             return;
         }
@@ -345,8 +362,9 @@ impl Workspace {
         {
             self.notify_error(format!("Could not delete: {err}"), cx);
         }
+        let shown = self.root.is_some() && self.root == root;
         self.refresh_threads();
-        if self.thread_id.as_deref() == Some(id) {
+        if shown {
             self.new_chat(cx);
         }
         cx.notify();
@@ -378,7 +396,86 @@ impl Workspace {
                 self.answers.insert(interrupt_id, approved);
                 self.maybe_resume(cx);
             }
+            ChatEvent::Edit { message_id, text } => self.send_again(&message_id, Some(text), cx),
+            ChatEvent::Retry { message_id } => self.send_again(&message_id, None, cx),
+            ChatEvent::Branch { message_id } => self.branch(&message_id, cx),
+            ChatEvent::ShowVersion { message_id, version } => {
+                let Some(nth) = self.user_message_number(&message_id, cx) else { return };
+                let target = self.versions().into_iter().find(|v| v.user_message == nth);
+                if let Some(id) = target.and_then(|v| v.threads.get(version).cloned()) {
+                    self.open_thread(&id, cx);
+                }
+            }
         }
+    }
+
+    fn versions(&self) -> Vec<Variants> {
+        match (&self.store, &self.thread_id) {
+            (Some(store), Some(id)) => store.variants(id).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn update_versions(&mut self, cx: &mut Context<Self>) {
+        let versions =
+            self.versions().iter().map(|v| (v.user_message, (v.selected, v.threads.len()))).collect();
+        self.chat.update(cx, |chat, cx| chat.set_versions(versions, cx));
+    }
+
+    /// Which of the user's messages this is (0 is the first).
+    fn user_message_number(&self, id: &str, cx: &App) -> Option<usize> {
+        let thread = &self.model.read(cx).thread;
+        thread.main_messages().filter(|m| m.role == sewana_store::Role::User).position(|m| m.id == id)
+    }
+
+    /// Copy the chat, for a new version or a branch, and open the copy. The new thread id gives
+    /// the agent a clean slate: whatever it remembers for the old one stays with the old one.
+    fn copy_chat(
+        &mut self,
+        copy: impl FnOnce(&mut Store, &str, &str) -> Result<(), PersistError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active.is_some() {
+            self.notify_error("Wait for the current run to finish, or stop it.", cx);
+            return false;
+        }
+        let (Some(store), Some(from)) = (&mut self.store, &self.thread_id) else {
+            self.notify_error("This needs the chat history, which is off.", cx);
+            return false;
+        };
+        let id = new_id("thread");
+        if let Err(err) = copy(store, from, &id) {
+            self.notify_error(format!("Could not copy the chat: {err}"), cx);
+            return false;
+        }
+        self.open_thread(&id, cx);
+        true
+    }
+
+    /// Go back to a user message and send it again, or `text` instead, as a new version.
+    fn send_again(&mut self, message_id: &str, text: Option<String>, cx: &mut Context<Self>) {
+        let Some(nth) = self.user_message_number(message_id, cx) else { return };
+        let original = self.model.read(cx).thread.message(message_id).map(|m| m.content.clone());
+        let Some(text) = text.or(original) else { return };
+        if self.waiting_for_token.is_some() {
+            return self.notify_error("Waiting for the system keychain to unlock the token…", cx);
+        }
+        if self.copy_chat(|store, from, id| store.add_variant(from, id, nth, now_ms()), cx) {
+            self.send(text, cx);
+        }
+    }
+
+    /// Continue in a new chat from the answer to a user message.
+    fn branch(&mut self, message_id: &str, cx: &mut Context<Self>) {
+        let Some(nth) = self.user_message_number(message_id, cx) else { return };
+        let title = self.chat_title().unwrap_or_else(|| "Untitled".into());
+        self.copy_chat(
+            |store, from, id| {
+                store.copy_thread(from, id, Some(nth + 1), now_ms())?;
+                store.rename_thread(id, &format!("{title} (branch)"))
+            },
+            cx,
+        );
     }
 
     /// Persist the thread on its first message; returns its id.
@@ -500,7 +597,8 @@ impl Workspace {
                 cx.notify();
             });
         });
-        self.active = Some(ActiveRun { thread_id, handle, _task: task });
+        let root = self.root_of(&thread_id);
+        self.active = Some(ActiveRun { root, handle, _task: task });
         cx.notify();
     }
 
@@ -629,7 +727,7 @@ impl Workspace {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let selected = self.connection.as_ref().map(|c| c.id.clone());
-        let current = self.thread_id.clone();
+        let current = self.root.clone();
         let item = |id: SharedString, selected: bool| {
             h_flex()
                 .id(id)
@@ -739,10 +837,11 @@ impl Workspace {
                         .children(self.threads.clone().into_iter().map(|t| {
                             let open_id = t.id.clone();
                             let delete_id = t.id.clone();
-                            let running = self.active.as_ref().is_some_and(|r| r.thread_id == t.id);
+                            let running =
+                                self.active.as_ref().is_some_and(|r| r.root.as_ref() == Some(&t.root));
                             item(
                                 SharedString::from(format!("thread-{}", t.id)),
-                                current.as_deref() == Some(t.id.as_str()),
+                                current.as_ref() == Some(&t.root),
                             )
                             .child(div().flex_1().truncate().child(SharedString::from(
                                 t.title.clone().unwrap_or_else(|| "Untitled".into()),
@@ -871,12 +970,7 @@ impl Render for Workspace {
 impl Workspace {
     /// "Sewana", or "<chat title> · Sewana" once the chat has one.
     fn window_title(&self, _cx: &App) -> SharedString {
-        let title = self
-            .thread_id
-            .as_ref()
-            .and_then(|id| self.threads.iter().find(|t| &t.id == id))
-            .and_then(|t| t.title.clone());
-        match title {
+        match self.chat_title() {
             Some(title) => format!("{title} · Sewana").into(),
             None => "Sewana".into(),
         }
@@ -934,7 +1028,7 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
         }
         None => None,
     };
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(sewana_ui::Assets).run(move |cx| {
         gpui_kit::init(cx);
         cx.bind_keys([
             KeyBinding::new("f11", ToggleFullscreen, None),

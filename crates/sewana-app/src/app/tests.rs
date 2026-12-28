@@ -321,6 +321,137 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
 
 const AGENT: &str = "http://127.0.0.1:9/";
 
+/// Move the pointer to where `id` is, even if it only shows once the pointer is there.
+fn point_at(id: &str, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    let target = window.try_find(gpui_kit::SharedString::from(id.to_string())).expect("target");
+    let moved = gpui_kit::MouseMoveEvent { position: target.bounds().center(), ..Default::default() };
+    window.dispatch_event(gpui_kit::PlatformInput::MouseMove(moved), cx);
+}
+
+/// Answer run `run` with `text`, as an agent would.
+fn answer(cx: &mut TestAppContext, client: &FakeClient, run: usize, text: &str) {
+    let (thread, id) = {
+        let runs = client.runs.borrow();
+        (runs[run].0.thread_id.clone(), runs[run].0.run_id.clone())
+    };
+    let events: Vec<Event> = [
+        json!({"type": "RUN_STARTED", "threadId": thread, "runId": id}),
+        json!({"type": "TEXT_MESSAGE_START", "messageId": format!("a-{id}"), "role": "assistant"}),
+        json!({"type": "TEXT_MESSAGE_CONTENT", "messageId": format!("a-{id}"), "delta": text}),
+        json!({"type": "TEXT_MESSAGE_END", "messageId": format!("a-{id}")}),
+        json!({"type": "RUN_FINISHED", "threadId": thread, "runId": id}),
+    ]
+    .into_iter()
+    .map(ev)
+    .collect();
+    stream(client, run, &events);
+    // The run task pauses between bursts.
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn edit_retry_and_branch_keep_every_version(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let click = |cx: &mut TestAppContext, id: String| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(gpui_kit::SharedString::from(id), cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+        ws.read_with(cx, |ws, cx| {
+            let thread = &ws.model().read(cx).thread;
+            thread.main_messages().map(|m| (m.id.clone(), m.content.clone())).collect()
+        })
+    };
+    let texts = |cx: &mut TestAppContext| shown(cx).into_iter().map(|m| m.1).collect::<Vec<_>>();
+
+    ws.update(cx, |ws, cx| ws.send("one".into(), cx));
+    answer(cx, &client, 0, "first");
+    ws.update(cx, |ws, cx| ws.send("two".into(), cx));
+    answer(cx, &client, 1, "second");
+    let original = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)).expect("thread");
+    let two = shown(cx)[2].0.clone();
+
+    // Retry: the same question on a new thread, with only what came before it.
+    click(cx, format!("retry-{two}"));
+    {
+        let runs = client.runs.borrow();
+        assert_eq!(runs.len(), 3);
+        assert_ne!(runs[2].0.thread_id, original, "the agent starts from a clean slate");
+        assert_eq!(runs[2].0.messages.len(), 3);
+    }
+    answer(cx, &client, 2, "second, better");
+    assert_eq!(texts(cx), ["one", "first", "two", "second, better"]);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 1, "still one chat in the list");
+
+    // Edit in place: Escape keeps things as they are, Enter sends a third version.
+    let two = shown(cx)[2].0.clone();
+    for keys in ["escape", "enter"] {
+        // The pencil shows while the pointer is on the message.
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            point_at(&format!("edit-{two}"), window, cx);
+        })
+        .expect("hover");
+        click(cx, format!("edit-{two}"));
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(" and a half", cx);
+            window.press(keys, cx);
+        })
+        .expect("type");
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("edit-send").is_none(), "{keys} closes the editor");
+        })
+        .expect("frame");
+        assert_eq!(client.runs.borrow().len(), if keys == "enter" { 4 } else { 3 });
+    }
+    answer(cx, &client, 3, "2.5");
+    assert_eq!(texts(cx), ["one", "first", "two and a half", "2.5"]);
+
+    // Step back through the versions, all the way to the original.
+    let id = shown(cx)[2].0.clone();
+    click(cx, format!("previous-version-{id}"));
+    assert_eq!(texts(cx)[3], "second, better");
+    let id = shown(cx)[2].0.clone();
+    click(cx, format!("previous-version-{id}"));
+    assert_eq!(texts(cx)[3], "second");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string)), Some(original));
+
+    // Branch from the first answer: another chat, and nothing is sent.
+    let one = shown(cx)[0].0.clone();
+    click(cx, format!("branch-{one}"));
+    assert_eq!(texts(cx), ["one", "first"]);
+    assert_eq!(client.runs.borrow().len(), 4);
+    let titles: Vec<_> =
+        ws.read_with(cx, |ws, _| ws.threads().iter().map(|t| t.title.clone().unwrap_or_default()).collect());
+    assert_eq!(titles, ["one (branch)", "one"]);
+
+    // Deleting the first chat removes its versions and leaves the branch.
+    let root = ws.read_with(cx, |ws, _| ws.threads()[1].id.clone());
+    ws.update(cx, |ws, cx| ws.delete_thread(&root, cx));
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 1);
+    assert_eq!(texts(cx), ["one", "first"], "the branch stays open");
+}
+
 /// Let the demo agent's pauses pass.
 fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
     for _ in 0..2_000 {
@@ -405,7 +536,7 @@ fn demo_screenshots() {
     std::fs::create_dir_all(&out).expect("screenshot dir");
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        std::sync::Arc::new(gpui_kit::assets::Assets),
+        std::sync::Arc::new(sewana_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {
@@ -444,6 +575,30 @@ fn demo_screenshots() {
         }
     }
     shot(&mut cx, "demo_research.png");
+    // An edited message: the version switcher, and the editor open on it.
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            let id = ws.model().read(cx).thread.messages[0].id.clone();
+            ws.send_again(&id, Some(crate::demo::SUGGESTIONS[2].into()), cx);
+        })
+    });
+    for _ in 0..2_000 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        if !cx.update(|cx| ws.read(cx).is_running()) {
+            break;
+        }
+    }
+    shot(&mut cx, "demo_versions.png");
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let id = ws.read(cx).model().read(cx).thread.messages[0].id.clone();
+        window.render_frame(cx);
+        point_at(&format!("edit-{id}"), window, cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("edit-{id}")), cx);
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "demo_editor.png");
     let _ = cx.update_window(handle.into(), |_, window, cx| {
         ws.update(cx, |ws, cx| ws.open_connect_form(window, cx));
     });
@@ -635,7 +790,7 @@ fn screenshots() {
     for (name, user, events, dark) in scenes {
         let mut cx = HeadlessAppContext::with_platform(
             text_system.clone(),
-            std::sync::Arc::new(gpui_kit::assets::Assets),
+            std::sync::Arc::new(sewana_ui::Assets),
             gpui_kit::platform::current_headless_renderer,
         );
         cx.update(|cx| {
@@ -712,9 +867,7 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
 
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx =
-        HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(gpui_kit::assets::Assets), || {
-            Ok(None)
-        });
+        HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(sewana_ui::Assets), || Ok(None));
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
@@ -912,7 +1065,7 @@ fn demo_frames() {
 
     let mut cx = HeadlessAppContext::with_platform(
         gpui_kit::platform::current_platform(true).text_system(),
-        std::sync::Arc::new(gpui_kit::assets::Assets),
+        std::sync::Arc::new(sewana_ui::Assets),
         gpui_kit::platform::current_headless_renderer,
     );
     cx.update(|cx| {

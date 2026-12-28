@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
+    assets::IconName as MoreIcons,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
         button::{Button, ButtonVariants},
@@ -45,6 +46,32 @@ pub enum ChatEvent {
         interrupt_id: String,
         approved: bool,
     },
+    /// Go back to a user message and send `text` in its place, as a new version of the chat.
+    /// This and the events below only come from a [rewindable](ChatView::set_rewindable) chat.
+    Edit {
+        message_id: String,
+        text: String,
+    },
+    /// Send a user message again, as a new version of the chat.
+    Retry {
+        message_id: String,
+    },
+    /// Start another chat from everything up to the answer to a user message.
+    Branch {
+        message_id: String,
+    },
+    /// Show another version of a user message and what followed it (0 is the oldest).
+    ShowVersion {
+        message_id: String,
+        version: usize,
+    },
+}
+
+/// A user message being edited in place.
+struct Editing {
+    message_id: String,
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
 }
 
 /// Shown in an empty chat unless [`ChatView::set_welcome`] says otherwise.
@@ -62,6 +89,11 @@ pub struct ChatView {
     collapsed: HashSet<String>,
     /// Interrupts answered locally but not yet sent (several may be pending at once).
     answered: HashMap<String, bool>,
+    /// Offer to edit, retry and branch.
+    rewindable: bool,
+    editing: Option<Editing>,
+    /// Versions to switch between, by user message (0 is the first): shown version, count.
+    versions: HashMap<usize, (usize, usize)>,
     title: SharedString,
     subtitle: SharedString,
     connected: bool,
@@ -106,6 +138,9 @@ impl ChatView {
             expanded: HashSet::new(),
             collapsed: HashSet::new(),
             answered: HashMap::new(),
+            rewindable: false,
+            editing: None,
+            versions: HashMap::new(),
             title: "New chat".into(),
             subtitle: SharedString::default(),
             connected: true,
@@ -134,6 +169,72 @@ impl ChatView {
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         self.connected = connected;
         cx.notify();
+    }
+
+    /// Offer to edit messages, retry answers and branch. Off by default: it is for apps that keep
+    /// the history and handle the [`ChatEvent`]s for it.
+    pub fn set_rewindable(&mut self, rewindable: bool, cx: &mut Context<Self>) {
+        if self.rewindable != rewindable {
+            self.rewindable = rewindable;
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
+            cx.notify();
+        }
+    }
+
+    /// Which user messages (0 is the first) have several versions: the one shown, and how many.
+    pub fn set_versions(&mut self, versions: HashMap<usize, (usize, usize)>, cx: &mut Context<Self>) {
+        if self.versions != versions {
+            self.versions = versions;
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure(cx));
+            cx.notify();
+        }
+    }
+
+    fn remeasure_message(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.layout.position(&Row::Message(id.to_string())) {
+            self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(ix..ix + 1, cx));
+        }
+        cx.notify();
+    }
+
+    fn start_editing(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_editing(cx);
+        let Some(text) = self.model.read(cx).thread.message(id).map(|m| m.content.clone()) else { return };
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 10).submit_on_enter(true));
+        input.update(cx, |state, cx| {
+            let end = text.len();
+            state.set_value(text, window, cx);
+            state.set_selected_range(end..end, cx);
+            state.focus(window, cx);
+        });
+        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => this.submit_edit(cx),
+            InputEvent::Change => {
+                if let Some(id) = this.editing.as_ref().map(|e| e.message_id.clone()) {
+                    this.remeasure_message(&id, cx); // it may have grown a line
+                }
+            }
+            _ => {}
+        });
+        self.editing = Some(Editing { message_id: id.to_string(), input, _subscription: subscription });
+        self.remeasure_message(id, cx);
+    }
+
+    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        if let Some(editing) = self.editing.take() {
+            self.remeasure_message(&editing.message_id, cx);
+        }
+    }
+
+    fn submit_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else { return };
+        let text = editing.input.read(cx).value().trim().to_string();
+        if text.is_empty() || !self.connected || self.model.read(cx).thread.is_running() {
+            return;
+        }
+        let message_id = editing.message_id.clone();
+        self.stop_editing(cx);
+        cx.emit(ChatEvent::Edit { message_id, text });
     }
 
     /// What an empty chat shows: a line of text, and messages to send with one click.
@@ -199,6 +300,7 @@ impl ChatView {
         if event.changes.iter().any(|c| matches!(c, Change::Messages)) {
             self.texts.clear();
             self.answered.clear();
+            self.editing = None;
             updates.clear();
         }
         for (state, content) in updates {
@@ -286,6 +388,7 @@ impl ChatView {
             Row::ToolCall(id) => self.render_tool_call(id, window, cx),
             Row::Subagent(id) => self.render_subagent(id, cx),
             Row::RunNotice(id) => self.render_notice(id, cx),
+            Row::TurnEnd(id) => self.render_turn_end(id, cx),
             Row::Working => h_flex()
                 .gap_2()
                 .text_sm()
@@ -304,22 +407,52 @@ impl ChatView {
         };
         let theme = cx.theme().clone();
         match message.role {
+            Role::User if self.editing.as_ref().is_some_and(|e| e.message_id == id) => {
+                self.render_editor(id, cx)
+            }
             Role::User => {
                 let state = self.text_state(&message, cx);
-                h_flex()
+                let busy = !self.connected || self.model.read(cx).thread.is_running();
+                let edit_id = message.id.clone();
+                v_flex()
                     .w_full()
-                    .justify_end()
+                    .items_end()
+                    .gap_1()
                     .child(
-                        div()
-                            .id(SharedString::from(format!("msg-{}", message.id)))
-                            .max_w(px(620.))
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
-                            .child(TextView::new(&state)),
+                        h_flex()
+                            .group("user-message")
+                            .w_full()
+                            .justify_end()
+                            .gap_1()
+                            .when(self.rewindable && !busy, |el| {
+                                el.child(
+                                    div().invisible().group_hover("user-message", |s| s.visible()).child(
+                                        Button::new(SharedString::from(format!("edit-{id}")))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(MoreIcons::Pencil)
+                                            .tooltip("Edit and send again")
+                                            .on_click(cx.listener(
+                                                move |this, _: &ClickEvent, window, cx| {
+                                                    this.start_editing(&edit_id, window, cx)
+                                                },
+                                            )),
+                                    ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("msg-{}", message.id)))
+                                    .max_w(px(620.))
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .bg(theme.secondary)
+                                    .text_color(theme.secondary_foreground)
+                                    .child(TextView::new(&state)),
+                            ),
                     )
+                    .children(self.render_versions(id, cx))
                     .into_any_element()
             }
             Role::Activity => {
@@ -347,6 +480,128 @@ impl ChatView {
                     .into_any_element()
             }
         }
+    }
+
+    fn render_editor(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(editing) = &self.editing else { return div().into_any_element() };
+        v_flex()
+            .id(SharedString::from(format!("editor-{id}")))
+            .w_full()
+            .gap_2()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.ring)
+            .bg(theme.background)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.stop_editing(cx);
+                }
+            }))
+            .child(Textarea::new(&editing.input).appearance(false))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("The current version is kept."),
+                    )
+                    .child(
+                        Button::new("edit-cancel")
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_editing(cx))),
+                    )
+                    .child(
+                        Button::new("edit-send")
+                            .small()
+                            .primary()
+                            .label("Send")
+                            .disabled(!self.connected || self.model.read(cx).thread.is_running())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit_edit(cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// `‹ 2 / 3 ›` under a user message that was edited or retried.
+    fn render_versions(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.versions.is_empty() {
+            return None;
+        }
+        let nth = self
+            .model
+            .read(cx)
+            .thread
+            .main_messages()
+            .filter(|m| m.role == Role::User)
+            .position(|m| m.id == id)?;
+        let (shown, count) = *self.versions.get(&nth)?;
+        let step = |name: &str, icon: IconName, to: Option<usize>, cx: &mut Context<Self>| {
+            let message_id = id.to_string();
+            Button::new(SharedString::from(format!("{name}-version-{id}")))
+                .xsmall()
+                .ghost()
+                .icon(icon)
+                .disabled(to.is_none())
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    if let Some(version) = to {
+                        cx.emit(ChatEvent::ShowVersion { message_id: message_id.clone(), version })
+                    }
+                }))
+        };
+        let next = Some(shown + 1).filter(|n| *n < count);
+        Some(
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(step("previous", IconName::ChevronLeft, shown.checked_sub(1), cx))
+                .child(SharedString::from(format!("{} / {count}", shown + 1)))
+                .child(step("next", IconName::ChevronRight, next, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn render_turn_end(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        if !self.rewindable {
+            return div().into_any_element();
+        }
+        let busy = !self.connected || self.model.read(cx).thread.is_running();
+        let (retry, branch) = (id.to_string(), id.to_string());
+        h_flex()
+            .gap_1()
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                Button::new(SharedString::from(format!("retry-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Try again")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(ChatEvent::Retry { message_id: retry.clone() })
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("branch-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(MoreIcons::GitBranch)
+                    .tooltip("Continue from here in a new chat")
+                    .disabled(busy)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(ChatEvent::Branch { message_id: branch.clone() })
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_reasoning(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
