@@ -48,6 +48,26 @@ offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gi
 | :---: | :---: |
 | ![A delete_file tool card marked Needs approval, with Reject and Approve buttons](docs/assets/screenshot-approval.png) | ![A research run in the dark theme: tool calls and a subagent's findings in the chat, the finished plan on the right](docs/assets/screenshot-dark.png) |
 
+## Performance
+
+Sewana 0.3.0 on an ordinary desktop PC:
+
+| | |
+| --- | --- |
+| **Opens in** | 0.23 s; 0.56 s for the first launch |
+| **Memory** | 124 MB when opened, 129 MB after a demo research run with subagents |
+| **Drawing a frame**, long answer (10,000+ tokens at about 600 a second) | 0.9 ms |
+| **Drawing a frame**, busy agent (60 tool calls with plans and files) | 1.5 ms |
+| **Download** | 20 MB (Linux AppImage), 15 MB (Windows zip) |
+
+A 60 Hz screen allows 16.7 ms per frame. Every change is tested against that limit.
+
+<sub>Measured on 2026-12-28 on Linux (Ubuntu 26.04, Wayland, Core i5-13400F, GeForce RTX 3060). Opening is
+the time until the window's first picture: the median of 10 launches, with the first launch measured
+once. Memory leaves out the graphics card, which used 56 MB more. For frame times, 95% of
+frames are at least this fast; they cover the app's own layout and paint work, without a real screen.
+Your numbers will differ; [here is how to measure them](docs/development.md#benchmarks).</sub>
+
 ## Quick start
 
 **1. Get the app** from [Releases](https://github.com/kfuangsung/sewana/releases): an AppImage
