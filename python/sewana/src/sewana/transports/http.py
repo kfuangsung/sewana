@@ -27,8 +27,9 @@ def _auth_dependency(token: str | None):
     async def check(authorization: str | None = Header(default=None)) -> None:
         if token is None:
             return
-        expected = f"Bearer {token}"
-        if authorization is None or not hmac.compare_digest(authorization, expected):
+        expected = f"Bearer {token}".encode()
+        # Compare bytes: compare_digest refuses str with non-ASCII characters.
+        if authorization is None or not hmac.compare_digest(authorization.encode(), expected):
             raise HTTPException(status_code=401, detail="missing or invalid bearer token")
 
     return check

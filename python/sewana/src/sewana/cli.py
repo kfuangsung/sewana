@@ -122,10 +122,15 @@ def main(argv: list[str] | None = None) -> int:
     serve_p.add_argument("agent", help="MODULE:NAME or FILE.py:NAME")
     serve_p.add_argument("-t", "--transport", choices=["http", "stdio"], default="http")
     serve_p.add_argument("--host", default="127.0.0.1")
-    serve_p.add_argument("--port", type=int, default=8000)
+    serve_p.add_argument("--port", type=int, help="default: $PORT, else 8000")
     serve_p.add_argument("--path", default="/")
     serve_p.add_argument("--name", help="display name (defaults to the agent's own)")
     serve_p.add_argument("--token", help="require this bearer token (default: $SEWANA_TOKEN)")
+    serve_p.add_argument(
+        "--allow-unauthenticated",
+        action="store_true",
+        help="allow a --host other machines can reach without a token",
+    )
 
     info_p = sub.add_parser("info", help="print what sewana detects for an agent")
     info_p.add_argument("agent")
@@ -136,6 +141,17 @@ def main(argv: list[str] | None = None) -> int:
         from sewana.transports.stdio import claim_stdout
 
         claim_stdout()
+    if args.command == "serve" and args.transport == "http":
+        # Check before importing the agent, which can take a while.
+        from sewana.serve import resolve_port, resolve_token
+
+        try:
+            args.port = resolve_port(args.port)
+            args.token = resolve_token(
+                args.token, host=args.host, allow_unauthenticated=args.allow_unauthenticated
+            )
+        except ValueError as exc:
+            raise SystemExit(f"sewana: {exc}") from None
     agent = load_object(args.agent)
 
     if args.command == "info":
@@ -155,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         port=args.port,
         path=args.path,
         token=args.token,
+        allow_unauthenticated=args.allow_unauthenticated,
     )
     return 0
 

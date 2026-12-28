@@ -9,6 +9,9 @@ version numbers.
   so a fresh install of 0.1.0 could not complete a run.
 - `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
   it no longer names the agent.
+- `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
+  set. Pass `--allow-unauthenticated` if something else controls access.
+- The port defaults to the `PORT` environment variable when it is set, else 8000.
 
 ## 0.1.0 (2026-12-09)
 
