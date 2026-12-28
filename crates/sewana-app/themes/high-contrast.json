@@ -1,0 +1,35 @@
+{
+  "name": "High contrast",
+  "themes": [
+    {
+      "name": "High contrast Light",
+      "mode": "light",
+      "colors": {
+        "background": "#FFFFFF",
+        "foreground": "#000000",
+        "border": "#595959",
+        "muted.background": "#F0F0F0",
+        "muted.foreground": "#333333",
+        "primary.background": "#0000C8",
+        "primary.foreground": "#FFFFFF",
+        "secondary.background": "#E0E0E0",
+        "ring": "#0000C8"
+      }
+    },
+    {
+      "name": "High contrast Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#000000",
+        "foreground": "#FFFFFF",
+        "border": "#A6A6A6",
+        "muted.background": "#1A1A1A",
+        "muted.foreground": "#E0E0E0",
+        "primary.background": "#FFD400",
+        "primary.foreground": "#000000",
+        "secondary.background": "#2B2B2B",
+        "ring": "#FFD400"
+      }
+    }
+  ]
+}

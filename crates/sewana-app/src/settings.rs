@@ -16,6 +16,12 @@ pub struct Settings {
     /// Connection selected at startup.
     pub last_connection: Option<String>,
     pub theme: ThemeChoice,
+    /// The theme by name; `None` is the default one.
+    pub theme_name: Option<String>,
+    /// The user's accent colour, `#rrggbb`; `None` leaves it to the theme.
+    pub accent: Option<String>,
+    /// Text size in pixels; `None` leaves it to the theme.
+    pub font_size: Option<f32>,
     /// Show the state, plan, files and timeline panels when the agent provides them.
     pub show_side_panels: bool,
     /// The window's size and state when the app last quit.
@@ -75,6 +81,9 @@ impl Default for Settings {
             connections: vec![Connection::demo(), Connection::http("Local agent", "http://127.0.0.1:8000/")],
             last_connection: None,
             theme: ThemeChoice::System,
+            theme_name: None,
+            accent: None,
+            font_size: None,
             show_side_panels: true,
             window: None,
             unsaved_tokens: HashSet::new(),

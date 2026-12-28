@@ -8,12 +8,12 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui_kit::{
-    AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
+    AnyElement, AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
     assets::IconName as MoreIcons,
     component::{
-        ActiveTheme, IconName, Sizable, StyledExt, Theme, ThemeMode, TitleBar,
+        ActiveTheme, IconName, Sizable, StyledExt, TitleBar,
         button::{Button, ButtonVariants},
         h_flex,
         scroll::ScrollableElement,
@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder,
-    px, size,
+    px, relative, size,
 };
 use serde_json::json;
 use sewana_core::{Event, ResumeEntry};
@@ -30,16 +30,19 @@ use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport
 use sewana_ui::{ChatEvent, ChatView, PanelEvent, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
 use crate::{
+    appearance::{self, Themes},
     connections::{Connection, ConnectionKind},
     launcher::{ConnectForm, ConnectFormEvent},
     settings::{SavedWindow, Settings, ThemeChoice, data_dir},
     tail::now_ms,
 };
 
+mod appearance_panel;
 mod compare;
 mod recordings;
 mod tokens;
 
+use appearance_panel::AppearancePanel;
 use compare::Comparison;
 use recordings::Replay;
 use tokens::{Keychain, TokenStore};
@@ -113,6 +116,7 @@ pub struct Workspace {
     chat: Entity<ChatView>,
     panel: Entity<SidePanel>,
     connect_form: Option<(Entity<ConnectForm>, Subscription)>,
+    appearance: Option<AppearancePanel>,
     active: Option<ActiveRun>,
     /// The chat shown is being played back, not run.
     replay: Option<Replay>,
@@ -215,6 +219,7 @@ impl Workspace {
             chat,
             panel,
             connect_form: None,
+            appearance: None,
             active: None,
             replay: None,
             answers: HashMap::new(),
@@ -223,7 +228,10 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         if !beside {
-            apply_theme(workspace.settings.theme, window, cx);
+            appearance::apply(&workspace.settings, window, cx);
+            // A theme file changed, or the desktop switched between light and dark.
+            workspace._subscriptions.push(cx.observe_global_in::<Themes>(window, Self::show_appearance));
+            workspace._subscriptions.push(cx.observe_window_appearance(window, Self::show_appearance));
             workspace.migrate_tokens(cx);
         }
         workspace.select_connection(connection, cx);
@@ -999,32 +1007,37 @@ impl Workspace {
                 ),
             )
             .child(
-                h_flex().p_2().border_t_1().border_color(theme.sidebar_border).child(
-                    Button::new("theme")
-                        .xsmall()
-                        .ghost()
-                        .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
-                        .tooltip("Toggle light/dark")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.settings.theme = if cx.theme().mode.is_dark() {
-                                ThemeChoice::Light
-                            } else {
-                                ThemeChoice::Dark
-                            };
-                            this.save_settings();
-                            apply_theme(this.settings.theme, window, cx);
-                            cx.notify();
-                        })),
-                ),
+                h_flex()
+                    .p_2()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .child(
+                        Button::new("theme")
+                            .xsmall()
+                            .ghost()
+                            .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
+                            .tooltip("Toggle light/dark")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.settings.theme = if cx.theme().mode.is_dark() {
+                                    ThemeChoice::Light
+                                } else {
+                                    ThemeChoice::Dark
+                                };
+                                this.change_appearance(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("appearance-open")
+                            .xsmall()
+                            .ghost()
+                            .icon(MoreIcons::Palette)
+                            .tooltip("Themes, accent colour and text size")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_appearance(window, cx)
+                            })),
+                    ),
             )
-    }
-}
-
-fn apply_theme(choice: ThemeChoice, window: &mut Window, cx: &mut gpui_kit::App) {
-    match choice {
-        ThemeChoice::System => Theme::sync_system_appearance(Some(window), cx),
-        ThemeChoice::Light => Theme::change(ThemeMode::Light, Some(window), cx),
-        ThemeChoice::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
 }
 
@@ -1071,6 +1084,7 @@ impl Render for Workspace {
                 .bg(theme.overlay)
                 .child(form.clone())
         });
+        let appearance = self.render_appearance(cx);
         let title_bar = draws_title_bar(window).then(|| {
             TitleBar::new()
                 .child(div().text_sm().text_color(theme.muted_foreground).child(self.window_title(cx)))
@@ -1101,6 +1115,7 @@ impl Render for Workspace {
             .text_color(theme.foreground)
             .children(title_bar)
             .child(body)
+            .children(appearance)
             .children(overlay)
             .into_any_element()
     }
@@ -1169,6 +1184,8 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
     };
     gpui_kit::application().with_assets(sewana_ui::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        appearance::init(cx);
+        appearance::watch(appearance::folder(), cx);
         cx.bind_keys([
             KeyBinding::new("f11", ToggleFullscreen, None),
             KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),

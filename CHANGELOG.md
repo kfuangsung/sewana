@@ -15,6 +15,10 @@ version numbers.
   dropping them on the chat. Up to 10 MB per message.
 - Compare two agents side by side: one message goes to both, and each side shows its time, tool
   calls and tokens.
+- Themes: four more built-in ones (Paper, Ocean, Forest and High contrast), an accent colour, and
+  text size, from the palette button at the bottom left.
+- Your own themes: a JSON file in the `themes` folder, shown as you edit it, with warnings for
+  text that is hard to read.
 
 ## 0.2.0 (2026-12-28)
 

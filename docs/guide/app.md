@@ -101,6 +101,62 @@ streamed message share a row. Search looks inside the events, and clicking one s
 An exported chat contains everything in it: messages, tool arguments and results, files and shared
 state. It does not contain the agent's address or token. Look through it before you share it.
 
+## Themes and colours
+
+The palette button at the bottom left opens **Appearance**: light, dark or your system's mode, the
+theme, an accent colour for buttons and links, and the text size. Changes show at once.
+
+If a theme or accent colour makes text hard to read, the panel lists where, with the contrast
+ratio. 4.5:1 is the usual minimum for normal text.
+
+### Make your own theme
+
+**Open the themes folder** in that panel and save a file there, such as `mine.json`:
+
+```json
+{
+  "name": "Mine",
+  "themes": [
+    {
+      "mode": "light",
+      "colors": {
+        "background": "#FFFFFF",
+        "foreground": "#10263B",
+        "border": "#D5E1EB",
+        "muted.background": "#EAF1F7",
+        "muted.foreground": "#4F6579",
+        "primary.background": "#0F766E",
+        "secondary.background": "#DFEAF3"
+      }
+    },
+    {
+      "mode": "dark",
+      "colors": {
+        "background": "#0C1722",
+        "foreground": "#E3EDF5",
+        "border": "#223446",
+        "muted.background": "#152433",
+        "muted.foreground": "#9BB0C2",
+        "primary.background": "#5EEAD4",
+        "secondary.background": "#1B2D3E"
+      }
+    }
+  ]
+}
+```
+
+Pick it in the panel, then edit and save the file: the app follows. Mistakes, such as a misspelt
+colour name, are listed in the panel.
+
+- `muted.foreground` is the grey text, `primary` the main buttons, and `secondary` your messages.
+- Other colours are worked out from these. You can set them too, for example
+  `sidebar.background`, `link`, `selection.background` or `danger.background`.
+- A theme can also set `"font.family"`, `"font.size"`, `"mono_font.family"`, `"mono_font.size"`
+  and `"radius"`, next to `"mode"`.
+- If a file has only one mode, the other looks like the default theme.
+- [The built-in themes](https://github.com/kfuangsung/sewana/tree/main/crates/sewana-app/themes)
+  are files of the same kind, to copy from.
+
 ## The window
 
 Drag the title bar to move the window; double-click it to maximize. F11 (Ctrl+Cmd+F on

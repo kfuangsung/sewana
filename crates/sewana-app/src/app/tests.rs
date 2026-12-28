@@ -142,6 +142,7 @@ fn push(client: &FakeClient, run: usize, events: &[Event], done: bool) {
 fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let (window, _ws) = cx
@@ -183,6 +184,7 @@ fn title_bar_controls_only_when_the_app_draws_decorations(cx: &mut TestAppContex
 fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let (window, ws) = cx
@@ -216,6 +218,7 @@ fn new_chat_and_add_agent_form(cx: &mut TestAppContext) {
 fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -286,6 +289,7 @@ fn a_run_streams_persists_and_resumes_after_approval(cx: &mut TestAppContext) {
 fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -355,6 +359,7 @@ fn answer(cx: &mut TestAppContext, client: &FakeClient, run: usize, text: &str) 
 fn edit_retry_and_branch_keep_every_version(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -458,6 +463,7 @@ fn a_chat_can_be_exported_opened_and_replayed(cx: &mut TestAppContext) {
     cx.executor().allow_parking(); // real files
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -554,6 +560,7 @@ fn open_comparison(
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Workspace>, gpui_kit::Entity<Workspace>, Rc<FakeClient>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -718,6 +725,94 @@ fn the_second_side_answers_for_itself_and_ends_cleanly(cx: &mut TestAppContext) 
     assert_eq!(client.runs.borrow().len(), 4);
 }
 
+#[gpui_kit::test]
+fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
+    use crate::{appearance, settings::ThemeChoice};
+    use gpui_kit::component::{ActiveTheme, Colorize, color_picker::ColorPickerEvent};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| workspace(window, cx))
+            })
+        })
+        .expect("window");
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+    let look = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let theme = cx.theme();
+            (theme.background.to_hex(), theme.primary.to_hex(), f32::from(theme.font_size))
+        })
+    };
+    let hex = |text: &str| text.to_lowercase();
+    let before = look(cx);
+    click(cx, "appearance-open");
+    click(cx, "theme-Paper");
+    click(cx, "mode-Dark");
+    click(cx, "text-Large");
+    let (background, primary, size) = look(cx);
+    ws.read_with(cx, |ws, cx| {
+        let shown = ws.appearance.as_ref().expect("panel").accent.read(cx).value();
+        assert_eq!(shown, Some(cx.theme().primary), "the picker shows the theme's own colour");
+        assert_eq!(ws.settings.accent, None);
+    });
+    assert_eq!((hex(&background), hex(&primary), size), ("#1f1b16".into(), "#e0a165".into(), 18.));
+
+    // The user's accent colour goes on top, and survives a change of theme and mode.
+    let accent = gpui_kit::component::try_parse_color("#0F766E").expect("colour");
+    ws.update(cx, |ws, cx| {
+        let picker = ws.appearance.as_ref().expect("panel").accent.clone();
+        picker.update(cx, |_, cx| cx.emit(ColorPickerEvent::Change(Some(accent))));
+    });
+    cx.run_until_parked();
+    click(cx, "theme-Ocean");
+    click(cx, "mode-Light");
+    let (background, primary, _) = look(cx);
+    assert_eq!((hex(&background), hex(&primary)), ("#f7fafc".into(), "#0f766e".into()));
+
+    // What is saved gives the same look after a restart.
+    let saved = ws.read_with(cx, |ws, _| serde_json::to_string(&ws.settings).expect("json"));
+    let saved: Settings = serde_json::from_str(&saved).expect("settings");
+    assert_eq!((saved.theme, saved.theme_name.as_deref()), (ThemeChoice::Light, Some("Ocean")));
+    let now = look(cx);
+    cx.update_window(window, |_, window, cx| {
+        appearance::apply(&Settings { theme: ThemeChoice::Light, ..Settings::default() }, window, cx);
+        assert_eq!(cx.theme().font_size, gpui_kit::px(16.), "nothing is left of the last theme");
+        appearance::apply(&saved, window, cx);
+    })
+    .expect("apply");
+    assert_eq!(look(cx), now);
+
+    // Reading the theme files again (one changed) does not lose the user's choices.
+    cx.update(|cx| appearance::reload(std::path::Path::new("/no/such/folder"), cx));
+    cx.run_until_parked();
+    assert_eq!(look(cx), now);
+
+    click(cx, "accent-reset");
+    click(cx, "theme-Sewana");
+    click(cx, "text-Normal");
+    click(cx, "mode-System");
+    click(cx, "appearance-close");
+    assert_eq!(look(cx), before);
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.appearance.is_none());
+        let clean = (&ws.settings.theme_name, &ws.settings.accent, ws.settings.font_size);
+        assert_eq!(clean, (&None, &None, None));
+    });
+}
+
 /// A picture with some shape to it, as PNG.
 fn picture(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::RgbImage::from_fn(width, height, |x, y| {
@@ -734,6 +829,7 @@ fn picture(width: u32, height: u32) -> Vec<u8> {
 fn attached_files_reach_the_agent_every_time_and_are_stored_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -815,6 +911,7 @@ fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
 fn a_first_start_opens_on_a_demo_that_needs_no_server(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -888,6 +985,7 @@ fn demo_screenshots() {
     );
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -1038,6 +1136,31 @@ fn demo_screenshots() {
         cx.run_until_parked();
     }
     shot(&mut cx, "compare_done.png");
+    let look = |cx: &mut HeadlessAppContext, name: &str, set: fn(&mut Settings)| {
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.end_comparison(cx);
+                set(&mut ws.settings);
+                ws.change_appearance(window, cx);
+                if ws.appearance.is_none() {
+                    ws.toggle_appearance(window, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        shot(cx, name);
+    };
+    look(&mut cx, "theme_default.png", |s| s.theme = crate::settings::ThemeChoice::Light);
+    look(&mut cx, "theme_ocean_dark.png", |s| {
+        s.theme = crate::settings::ThemeChoice::Dark;
+        s.theme_name = Some("Ocean".into());
+    });
+    look(&mut cx, "theme_paper_large.png", |s| {
+        s.theme = crate::settings::ThemeChoice::Light;
+        s.theme_name = Some("Paper".into());
+        s.accent = Some("#0F766E".into());
+        s.font_size = Some(20.);
+    });
 }
 
 fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {
@@ -1054,6 +1177,7 @@ fn open_with_keychain(
 ) -> gpui_kit::Entity<Workspace> {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
             let parts = Parts {
@@ -1153,6 +1277,7 @@ fn without_a_keychain_a_new_token_is_saved_and_the_user_told(cx: &mut TestAppCon
 fn a_transport_failure_closes_the_run(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let client = Rc::new(FakeClient::default());
@@ -1229,6 +1354,7 @@ fn screenshots() {
         );
         cx.update(|cx| {
             gpui_kit::init(cx);
+            crate::appearance::init(cx);
             cx.set_reduce_motion(true);
         });
         let client = Rc::new(FakeClient::default());
@@ -1238,7 +1364,8 @@ fn screenshots() {
             .open_window(size(px(1280.), px(820.)), move |window, cx| {
                 let ws = cx.new(|cx| workspace_with(c, window, cx));
                 if dark {
-                    super::apply_theme(crate::settings::ThemeChoice::Dark, window, cx);
+                    let theme = crate::settings::ThemeChoice::Dark;
+                    crate::appearance::apply(&Settings { theme, ..Settings::default() }, window, cx);
                 }
                 *ws_slot.borrow_mut() = Some(ws.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
@@ -1304,6 +1431,7 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
         HeadlessAppContext::with_platform(text_system, std::sync::Arc::new(sewana_ui::Assets), || Ok(None));
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let mut model = None;
@@ -1504,6 +1632,7 @@ fn demo_frames() {
     );
     cx.update(|cx| {
         gpui_kit::init(cx);
+        crate::appearance::init(cx);
         cx.set_reduce_motion(true);
     });
     let slot = Rc::new(RefCell::new(None));
