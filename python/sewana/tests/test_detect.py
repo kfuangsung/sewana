@@ -88,3 +88,27 @@ def test_llamaindex_rejects_non_workflow():
 
     with pytest.raises(TypeError, match="AGUIChatWorkflow"):
         create_adapter(object())
+
+
+@pytest.mark.parametrize("include_usage", [True, False])
+async def test_pydantic_ai_reports_token_use_unless_told_not_to(include_usage):
+    from ag_ui.core import RunAgentInput
+    from pydantic_ai import Agent
+    from pydantic_ai.models.test import TestModel
+
+    agent = adapt(Agent(TestModel()), include_usage=include_usage)
+    message = {"id": "u", "role": "user", "content": "hi"}
+    run_input = RunAgentInput.model_validate(
+        {
+            "threadId": "t",
+            "runId": "r",
+            "state": {},
+            "messages": [message],
+            "tools": [],
+            "context": [],
+            "forwardedProps": {},
+        }
+    )
+    finished = [event async for event in agent.run(run_input)][-1]
+    assert finished.type == "RUN_FINISHED"
+    assert bool(finished.usage) is include_usage

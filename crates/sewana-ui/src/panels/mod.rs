@@ -2,11 +2,12 @@
 //!
 //! A tab shows only once the agent has fed it, so a plain chat agent gets no panel at all.
 
+mod events;
 mod timeline;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     component::{
         ActiveTheme, IconName, Selectable, Sizable, StyledExt,
         button::{Button, ButtonVariants},
@@ -21,6 +22,8 @@ use gpui_kit::{
 use serde_json::Value;
 use sewana_store::{SubagentStatus, Thread, transcript::visible_state};
 
+pub use events::EventsView;
+
 use crate::{
     markdown::{fenced, json_block, lang_for_path},
     model::ThreadModel,
@@ -34,11 +37,28 @@ pub enum PanelTab {
     Agents,
     State,
     Timeline,
+    /// The raw event log.
+    Events,
+}
+
+/// What the user asked for in the panel. Only sent once [`SidePanel::set_recordable`] is on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelEvent {
+    /// Save the chat to a file (see [`sewana_store::Recording`]).
+    Export,
+    /// Play the chat again as it happened, without running the agent.
+    Replay,
 }
 
 impl PanelTab {
-    pub const ALL: [PanelTab; 5] =
-        [PanelTab::Plan, PanelTab::Files, PanelTab::Agents, PanelTab::State, PanelTab::Timeline];
+    pub const ALL: [PanelTab; 6] = [
+        PanelTab::Plan,
+        PanelTab::Files,
+        PanelTab::Agents,
+        PanelTab::State,
+        PanelTab::Timeline,
+        PanelTab::Events,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -47,6 +67,7 @@ impl PanelTab {
             PanelTab::Agents => "Agents",
             PanelTab::State => "State",
             PanelTab::Timeline => "Timeline",
+            PanelTab::Events => "Events",
         }
     }
 
@@ -57,7 +78,7 @@ impl PanelTab {
             PanelTab::Files => !files(thread).is_empty(),
             PanelTab::Agents => !thread.subagents.is_empty(),
             PanelTab::State => panel_state(thread).as_object().is_some_and(|m| !m.is_empty()),
-            PanelTab::Timeline => !thread.runs.is_empty(),
+            PanelTab::Timeline | PanelTab::Events => !thread.runs.is_empty(),
         }
     }
 }
@@ -127,17 +148,54 @@ pub struct SidePanel {
     model: Entity<ThreadModel>,
     active: Option<PanelTab>,
     selected_file: Option<String>,
+    events: Entity<EventsView>,
+    recordable: bool,
     _observe: Subscription,
+    _events: Subscription,
 }
+
+impl EventEmitter<PanelEvent> for SidePanel {}
 
 impl SidePanel {
     pub fn new(model: Entity<ThreadModel>, cx: &mut Context<Self>) -> Self {
         let observe = cx.observe(&model, |_, _, cx| cx.notify());
-        SidePanel { model, active: None, selected_file: None, _observe: observe }
+        let (events, subscription) = Self::events_view(&model, cx);
+        SidePanel {
+            model,
+            active: None,
+            selected_file: None,
+            events,
+            recordable: false,
+            _observe: observe,
+            _events: subscription,
+        }
+    }
+
+    fn events_view(
+        model: &Entity<ThreadModel>,
+        cx: &mut Context<Self>,
+    ) -> (Entity<EventsView>, Subscription) {
+        let view = cx.new(|_| EventsView::new(model.clone()));
+        let subscription = cx.subscribe(&view, |_, _, event: &PanelEvent, cx| cx.emit(event.clone()));
+        (view, subscription)
+    }
+
+    /// Offer to export and replay the chat. Off by default: the app has to handle the
+    /// [`PanelEvent`]s.
+    pub fn set_recordable(&mut self, recordable: bool, cx: &mut Context<Self>) {
+        self.recordable = recordable;
+        self.events.update(cx, |events, cx| events.set_recordable(recordable, cx));
+    }
+
+    /// The Events tab.
+    pub fn events(&self) -> &Entity<EventsView> {
+        &self.events
     }
 
     pub fn set_model(&mut self, model: Entity<ThreadModel>, cx: &mut Context<Self>) {
         self._observe = cx.observe(&model, |_, _, cx| cx.notify());
+        (self.events, self._events) = Self::events_view(&model, cx);
+        self.set_recordable(self.recordable, cx);
         self.model = model;
         self.selected_file = None;
         cx.notify();
@@ -307,6 +365,7 @@ impl Render for SidePanel {
             Some(PanelTab::Agents) => self.render_agents(&thread, cx),
             Some(PanelTab::State) => self.render_state(&thread),
             Some(PanelTab::Timeline) => timeline::render(&thread, cx),
+            Some(PanelTab::Events) => self.events.clone().into_any_element(),
             None => div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -320,7 +379,19 @@ impl Render for SidePanel {
             .border_l_1()
             .border_color(theme.border)
             .child(tabs)
-            .child(div().id("side-panel-body").flex_1().min_h_0().p_3().overflow_y_scrollbar().child(body))
+            .child(if current == Some(PanelTab::Events) {
+                // It scrolls by itself, and only draws the rows on screen.
+                div().flex_1().min_h_0().child(body).into_any_element()
+            } else {
+                div()
+                    .id("side-panel-body")
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .overflow_y_scrollbar()
+                    .child(body)
+                    .into_any_element()
+            })
     }
 }
 

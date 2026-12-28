@@ -51,8 +51,25 @@ every pending question is answered, the run resumes on the same thread.
 ## The workspace panel
 
 On the right, tabs appear as the agent uses them: **Plan**, **Files**, **Agents**
-(subagents), **State** (other shared state) and **Timeline** (runs, steps and tool calls
-with durations). A plain chat agent shows only the timeline.
+(subagents), **State** (other shared state), **Timeline** (runs, steps and tool calls with
+durations) and **Events** (everything the agent sent). A plain chat agent shows only the last two.
+
+The timeline shows the tokens each run used when the agent reports them. LangGraph, Deep Agents
+and PydanticAI do, if the model provider sends the numbers.
+
+## Inspect, export and replay
+
+**Events** lists the raw [AG-UI](https://docs.ag-ui.com) events with their times. Pieces of one
+streamed message share a row. Search looks inside the events, and clicking one shows its JSON.
+
+- **Replay** (▶) plays the chat again as it happened, with long waits shortened. The agent is not
+  run. **Stop** ends it.
+- **Export** saves the chat to a file, one JSON object per line. The folder button next to *CHATS*
+  opens such a file as a new chat, on this computer or someone else's. It also opens what
+  `sewana tail … > run.jsonl` saved.
+
+An exported chat contains everything in it: messages, tool arguments and results, files and shared
+state. It does not contain the agent's address or token. Look through it before you share it.
 
 ## The window
 

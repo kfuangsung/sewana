@@ -7,6 +7,10 @@ version numbers.
 
 - Edit a message, try an answer again, or branch into a new chat. Earlier versions are kept, and
   you can switch between them.
+- An **Events** tab with the raw event log: search it, look at the JSON, export a chat to a file,
+  open an exported one, and replay a chat without running the agent.
+- The timeline shows input and output tokens, the model, and a total for the chat, when the agent
+  reports them. PydanticAI agents now do; `adapt(agent, include_usage=False)` turns it off.
 
 ## 0.2.0 (2026-12-28)
 

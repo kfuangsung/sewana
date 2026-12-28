@@ -355,11 +355,7 @@ impl Store {
         if exists.is_none() {
             return Err(PersistError::NotFound(thread_id.into()));
         }
-        let mut thread = Thread::new(thread_id);
-        for (entry, at) in self.log(thread_id)? {
-            thread.apply_entry(&entry, at);
-        }
-        Ok(thread)
+        Ok(Thread::from_log(thread_id, &self.log(thread_id)?))
     }
 }
 
@@ -403,6 +399,15 @@ fn latest_from<'a>(family: &'a [Origin], id: &'a str, at: usize) -> &'a Origin {
 }
 
 impl Thread {
+    /// Build a thread by applying its whole log.
+    pub fn from_log(id: impl Into<String>, log: &[(LogEntry, Option<u64>)]) -> Self {
+        let mut thread = Thread::new(id);
+        for (entry, at) in log {
+            thread.apply_entry(entry, *at);
+        }
+        thread
+    }
+
     /// Apply one persisted log entry.
     pub fn apply_entry(&mut self, entry: &LogEntry, at_ms: Option<u64>) {
         match entry {

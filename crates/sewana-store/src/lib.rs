@@ -26,12 +26,14 @@
 
 pub mod capabilities;
 pub mod persist;
+pub mod recording;
 pub mod reducer;
 pub mod thread;
 pub mod transcript;
 
 pub use capabilities::Capabilities;
 pub use persist::{LogEntry, PersistError, Store, ThreadSummary, Variants};
+pub use recording::{Recording, RecordingError, TimedEntry};
 pub use reducer::Change;
 pub use thread::{
     ChatMessage, Issue, Role, RunState, RunStatus, Stamp, StepState, SubagentState, SubagentStatus, Thread,

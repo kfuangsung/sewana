@@ -452,6 +452,100 @@ fn edit_retry_and_branch_keep_every_version(cx: &mut TestAppContext) {
     assert_eq!(texts(cx), ["one", "first"], "the branch stays open");
 }
 
+#[gpui_kit::test]
+fn a_chat_can_be_exported_opened_and_replayed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking(); // real files
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let transcript =
+        |cx: &mut TestAppContext| ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.transcript());
+    ws.update(cx, |ws, cx| ws.send("one".into(), cx));
+    answer(cx, &client, 0, "first");
+    let live = transcript(cx);
+
+    // Export from the Events tab.
+    let path = std::env::temp_dir().join(format!("sewana-export-{}.jsonl", std::process::id()));
+    ws.update(cx, |ws, cx| ws.panel.update(cx, |p, cx| p.select(sewana_ui::PanelTab::Events, cx)));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("export-chat", cx);
+    })
+    .expect("click");
+    cx.run_until_parked();
+    let suggested = path.clone();
+    cx.simulate_new_path_selection(move |_| Some(suggested));
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).unwrap_or_default();
+    assert!(notice.starts_with("Exported to"), "{notice}");
+    let text = std::fs::read_to_string(&path).expect("exported");
+    assert!(!text.contains("127.0.0.1"), "the agent's address stays out of it");
+
+    // Open it: another chat, the same conversation.
+    let original = ws.read_with(cx, |ws, _| ws.current_thread_id().map(str::to_string));
+    ws.update(cx, |ws, cx| ws.open_recording(path.clone(), cx));
+    cx.run_until_parked();
+    let opened = ws.read_with(cx, |ws, _| (ws.threads().len(), ws.current_thread_id().map(str::to_string)));
+    assert_eq!(opened.0, 2);
+    assert_ne!(opened.1, original);
+    assert_eq!(transcript(cx), live);
+
+    // A file that is no recording changes nothing and says why.
+    std::fs::write(&path, "hello").expect("write");
+    ws.update(cx, |ws, cx| ws.open_recording(path.clone(), cx));
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).unwrap_or_default();
+    assert!(notice.contains("line 1 is not a recorded event"), "{notice}");
+    assert_eq!(ws.read_with(cx, |ws, _| ws.threads().len()), 2);
+    std::fs::remove_file(&path).expect("clean up");
+
+    // Replay a run that took its time: it fills in again, and the agent is not asked.
+    let slow: Vec<_> = ws.read_with(cx, |ws, cx| {
+        let log = ws.model().read(cx).log().to_vec();
+        log.into_iter().enumerate().map(|(i, (e, _))| (e, Some(1_000 + i as u64 * 500))).collect()
+    });
+    let id = opened.1.expect("thread");
+    ws.update(cx, |ws, cx| ws.model().update(cx, |m, cx| m.load(&id, slow, cx)));
+    for stop in [false, true] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("replay-chat", cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(1_100));
+        cx.run_until_parked();
+        assert!(ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.is_running()), "part way");
+        assert_ne!(transcript(cx), live);
+        if stop {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click("stop", cx);
+            })
+            .expect("click");
+            cx.run_until_parked();
+        } else {
+            for _ in 0..20 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(500));
+                cx.run_until_parked();
+            }
+        }
+        assert_eq!(transcript(cx), live, "whole again");
+        assert!(ws.read_with(cx, |ws, _| ws.replay.is_none()));
+    }
+    assert_eq!(client.runs.borrow().len(), 1, "the agent ran once");
+}
+
 /// Let the demo agent's pauses pass.
 fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
     for _ in 0..2_000 {
@@ -575,6 +669,16 @@ fn demo_screenshots() {
         }
     }
     shot(&mut cx, "demo_research.png");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| ws.panel.update(cx, |p, cx| p.select(sewana_ui::PanelTab::Events, cx)))
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "demo_events_all.png");
+    cx.update(|cx| {
+        let events = ws.read(cx).panel.read(cx).events().clone();
+        events.update(cx, |events, cx| events.select(Some(3), cx));
+    });
+    shot(&mut cx, "demo_events.png");
     // An edited message: the version switcher, and the editor open on it.
     cx.update(|cx| {
         ws.update(cx, |ws, cx| {
@@ -878,7 +982,7 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
             let ws = cx.new(|cx| {
                 let ws = workspace(window, cx);
                 let m = ws.model().clone();
-                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user.into(), cx));
+                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user.into(), None, cx));
                 model = Some(m);
                 ws
             });

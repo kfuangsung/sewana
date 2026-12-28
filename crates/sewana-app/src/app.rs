@@ -26,7 +26,7 @@ use serde_json::json;
 use sewana_core::{Event, ResumeEntry};
 use sewana_store::{LogEntry, PersistError, Store, Thread, ThreadSummary, Variants};
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport, TransportError};
-use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, approval_payload};
+use sewana_ui::{ChatEvent, ChatView, PanelEvent, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
 use crate::{
     connections::{Connection, ConnectionKind},
@@ -35,8 +35,10 @@ use crate::{
     tail::now_ms,
 };
 
+mod recordings;
 mod tokens;
 
+use recordings::Replay;
 use tokens::{Keychain, TokenStore};
 
 actions!(
@@ -106,6 +108,8 @@ pub struct Workspace {
     panel: Entity<SidePanel>,
     connect_form: Option<(Entity<ConnectForm>, Subscription)>,
     active: Option<ActiveRun>,
+    /// The chat shown is being played back, not run.
+    replay: Option<Replay>,
     /// Answers to the current pending interrupts, sent once all are answered.
     answers: HashMap<String, bool>,
     notice: Option<(SharedString, bool)>,
@@ -145,10 +149,18 @@ impl Workspace {
         let Parts { settings, store, store_error, client, tokens, persist_settings } = parts;
         let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
         let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
-        let panel = cx.new(|cx| SidePanel::new(model.clone(), cx));
+        let panel = cx.new(|cx| {
+            let mut panel = SidePanel::new(model.clone(), cx);
+            panel.set_recordable(true, cx);
+            panel
+        });
         let subscriptions = vec![
             cx.subscribe_in(&chat, window, |this, _, event: &ChatEvent, window, cx| {
                 this.on_chat_event(event.clone(), window, cx)
+            }),
+            cx.subscribe(&panel, |this, _, event: &PanelEvent, cx| match event {
+                PanelEvent::Export => this.export_chat(cx),
+                PanelEvent::Replay => this.start_replay(cx),
             }),
             // GPUI may exit without dropping views: stop launched agents explicitly.
             cx.on_app_quit(|this, _| {
@@ -184,6 +196,7 @@ impl Workspace {
             panel,
             connect_form: None,
             active: None,
+            replay: None,
             answers: HashMap::new(),
             notice: store_error.map(|e| (e.into(), true)),
             notice_is_reachability: false,
@@ -325,6 +338,7 @@ impl Workspace {
     }
 
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.replay = None;
         self.thread_id = None;
         self.root = None;
         self.answers.clear();
@@ -337,11 +351,12 @@ impl Workspace {
 
     pub fn open_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(store) = &self.store else { return };
-        match store.load_thread(id) {
-            Ok(thread) => {
+        match store.log(id) {
+            Ok(log) => {
+                self.replay = None;
                 self.thread_id = Some(id.to_string());
                 self.answers.clear();
-                self.model.update(cx, |model, cx| model.replace(thread, cx));
+                self.model.update(cx, |model, cx| model.load(id, log, cx));
                 self.refresh_threads();
                 self.update_versions(cx);
                 self.update_header(cx);
@@ -385,6 +400,10 @@ impl Workspace {
     }
 
     fn on_chat_event(&mut self, event: ChatEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // Buttons in a chat that is being replayed belong to the past: they only end the replay.
+        if self.stop_replay(cx) && !matches!(event, ChatEvent::Send(_)) {
+            return;
+        }
         match event {
             ChatEvent::Send(text) => self.send(text, cx),
             ChatEvent::Cancel => {
@@ -507,6 +526,7 @@ impl Workspace {
         let Some(connection) = self.connection.clone() else {
             return self.notify_error("Add or pick an agent first.", cx);
         };
+        self.stop_replay(cx);
         if self.active.is_some() {
             return self.notify_error("Wait for the current run to finish, or stop it.", cx);
         }
@@ -520,9 +540,10 @@ impl Workspace {
         }
         let thread_id = self.ensure_thread(cx);
         let message_id = new_id("user");
-        let entry = (LogEntry::User { id: message_id.clone(), text: text.clone() }, Some(now_ms()));
+        let at = Some(now_ms());
+        let entry = (LogEntry::User { id: message_id.clone(), text: text.clone() }, at);
         self.persist(&thread_id, &[entry], cx);
-        self.model.update(cx, |model, cx| model.add_user_message(message_id, text, cx));
+        self.model.update(cx, |model, cx| model.add_user_message(message_id, text, at, cx));
         // Name the chat after its first message.
         let first =
             self.model.read(cx).thread.main_messages().filter(|m| m.role == sewana_store::Role::User).count()
@@ -820,7 +841,24 @@ impl Workspace {
                             }))
                     })),
             )
-            .child(div().px_4().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child("CHATS"))
+            .child(
+                h_flex()
+                    .px_4()
+                    .pt_4()
+                    .pb_1()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("CHATS")
+                    .child(
+                        Button::new("open-recording")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("Open an exported chat")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_chat(cx))),
+                    ),
+            )
             .child(
                 div().id("thread-list").flex_1().min_h_0().px_2().overflow_y_scrollbar().child(
                     v_flex()

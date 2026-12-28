@@ -4,11 +4,14 @@ use std::collections::HashMap;
 
 use gpui_kit::{Context, EventEmitter};
 use sewana_core::Event;
-use sewana_store::{Change, Role, RunStatus, Thread};
+use sewana_store::{Change, LogEntry, Role, RunStatus, Thread, TimedEntry};
 
 /// One conversation, shared by the chat view and the side panels.
 pub struct ThreadModel {
     pub thread: Thread,
+    /// Everything applied to `thread`, in order.
+    log: Vec<TimedEntry>,
+    loads: usize,
 }
 
 /// Emitted after a batch of events was applied.
@@ -21,7 +24,18 @@ impl EventEmitter<ThreadChanged> for ThreadModel {}
 
 impl ThreadModel {
     pub fn new(thread: Thread) -> Self {
-        ThreadModel { thread }
+        ThreadModel { thread, log: Vec::new(), loads: 0 }
+    }
+
+    /// The messages and events applied so far. A thread given to [`ThreadModel::new`] or
+    /// [`ThreadModel::replace`] ready-made starts with an empty log.
+    pub fn log(&self) -> &[TimedEntry] {
+        &self.log
+    }
+
+    /// Counts how often the log was replaced, rather than added to.
+    pub fn loads(&self) -> usize {
+        self.loads
     }
 
     /// Apply a batch of events (received at `at_ms`) and notify once.
@@ -30,20 +44,34 @@ impl ThreadModel {
             return;
         }
         let changes = events.iter().map(|(event, at)| self.thread.apply_at(event, *at)).collect();
+        let entries = events.iter().map(|(event, at)| (LogEntry::Event { event: event.clone() }, *at));
+        self.log.extend(entries);
         cx.emit(ThreadChanged { changes });
         cx.notify();
     }
 
-    pub fn add_user_message(&mut self, id: String, text: String, cx: &mut Context<Self>) {
-        self.thread.add_user_message(id.clone(), text);
+    /// Add a message the user sent at `at_ms`.
+    pub fn add_user_message(&mut self, id: String, text: String, at_ms: Option<u64>, cx: &mut Context<Self>) {
+        self.thread.add_user_message(id.clone(), text.clone());
+        self.log.push((LogEntry::User { id: id.clone(), text }, at_ms));
         cx.emit(ThreadChanged { changes: vec![Change::Message(id)] });
         cx.notify();
     }
 
     pub fn replace(&mut self, thread: Thread, cx: &mut Context<Self>) {
         self.thread = thread;
+        self.log.clear();
+        self.loads += 1;
         cx.emit(ThreadChanged { changes: vec![Change::Messages] });
         cx.notify();
+    }
+}
+
+impl ThreadModel {
+    /// Show the thread `id` as its log left it.
+    pub fn load(&mut self, id: &str, log: Vec<TimedEntry>, cx: &mut Context<Self>) {
+        self.replace(Thread::from_log(id, &log), cx);
+        self.log = log;
     }
 }
 

@@ -3,8 +3,8 @@
 //! - [`ChatView`]: virtualized conversation with streaming markdown, tool call cards with
 //!   approvals, subagent blocks and the composer. It emits [`ChatEvent`]s; it never talks
 //!   to a transport.
-//! - [`SidePanel`]: plan, files, subagents, state and run timeline, each shown only once
-//!   the agent feeds it.
+//! - [`SidePanel`]: plan, files, subagents, state, run timeline and raw events, each shown only
+//!   once the agent feeds it.
 //! - [`ToolRenderers`]: custom card bodies per tool name.
 
 pub mod assets;
@@ -17,5 +17,5 @@ pub mod renderers;
 pub use assets::Assets;
 pub use chat_view::{ChatEvent, ChatView, DEFAULT_WELCOME, approval_payload};
 pub use model::{Row, RowLayout, ThreadChanged, ThreadModel};
-pub use panels::{PanelTab, SidePanel};
+pub use panels::{PanelEvent, PanelTab, SidePanel};
 pub use renderers::{ToolRenderFn, ToolRenderers};

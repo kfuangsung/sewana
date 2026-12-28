@@ -151,7 +151,8 @@ fn deep_agent_run_fills_the_workspace_panels(cx: &mut TestAppContext) {
     let panel = cx.new(|cx| SidePanel::new(model, cx));
     feed(cx, &h, &golden("deepagents", "subagents"));
     let tabs = panel.read_with(cx, |panel, cx| panel.available(cx));
-    assert_eq!(tabs, vec![PanelTab::Plan, PanelTab::Files, PanelTab::Agents, PanelTab::Timeline]);
+    use PanelTab::{Agents, Events, Files, Plan, Timeline};
+    assert_eq!(tabs, vec![Plan, Files, Agents, Timeline, Events]);
     let rows = h.chat.read_with(cx, |chat, _| chat.rows().to_vec());
     assert!(rows.iter().any(|r| matches!(r, Row::Subagent(_))), "subagent block: {rows:?}");
 }
@@ -173,4 +174,39 @@ fn a_failed_run_shows_a_notice(cx: &mut TestAppContext) {
     let expected =
         vec![Row::Message("user-1".into()), Row::RunNotice("r1".into()), Row::TurnEnd("user-1".into())];
     assert_eq!(rows, expected);
+}
+
+#[gpui_kit::test]
+fn the_event_log_groups_deltas_and_can_be_searched(cx: &mut TestAppContext) {
+    let h = open(cx, "");
+    let model = h.model.clone();
+    let panel = cx.new(|cx| SidePanel::new(model, cx));
+    let view = panel.read_with(cx, |panel, _| panel.events().clone());
+    let shown = |cx: &mut TestAppContext| {
+        view.update(cx, |view, cx| {
+            view.sync(cx);
+            view.shown()
+        })
+    };
+    let events = golden("langgraph", "tool_call");
+    // In small batches, looked at after each, as when streaming.
+    for chunk in events.chunks(2) {
+        feed(cx, &h, chunk);
+        shown(cx);
+    }
+    let rows = shown(cx);
+    assert_eq!(rows.iter().map(|r| r.1).sum::<usize>(), events.len(), "every event is in one row");
+    assert!(rows.iter().any(|r| r.0 == "TEXT_MESSAGE_CONTENT" && r.1 > 1), "{rows:?}");
+    let call = rows.iter().find(|r| r.0 == "TOOL_CALL_START").expect("tool call");
+    assert_eq!(call.2, "get_weather");
+
+    view.update(cx, |view, cx| view.search("Tool_Call", cx));
+    let found = shown(cx);
+    assert!(!found.is_empty() && found.len() < rows.len(), "{found:?}");
+    view.update(cx, |view, cx| view.search("", cx));
+    assert_eq!(shown(cx), rows);
+
+    // Another chat starts from nothing.
+    h.model.update(cx, |model, cx| model.replace(Thread::new("other"), cx));
+    assert!(shown(cx).is_empty());
 }

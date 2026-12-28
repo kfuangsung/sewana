@@ -13,4 +13,4 @@
 {"delta": "you ", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
 {"delta": "today?", "messageId": "msg-1", "type": "TEXT_MESSAGE_CONTENT"}
 {"messageId": "msg-1", "type": "TEXT_MESSAGE_END"}
-{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED"}
+{"outcome": {"type": "success"}, "runId": "run-1", "threadId": "thread-1", "type": "RUN_FINISHED", "usage": [{"inputTokens": 50, "model": "sewana-scripted", "outputTokens": 13, "totalTokens": 63}]}
