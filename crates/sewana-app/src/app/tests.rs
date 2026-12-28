@@ -5,7 +5,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use gpui_kit::{AppContext, TestAppContext, WindowOptions, test::TestWindowExt};
 use serde_json::json;
 use sewana_core::{Event, RunAgentInput};
-use sewana_store::Store;
+use sewana_store::{Attachment, Store, UserInput};
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
 
 use super::{AgentClient, Parts, Workspace, tokens::TokenStore};
@@ -547,6 +547,88 @@ fn a_chat_can_be_exported_opened_and_replayed(cx: &mut TestAppContext) {
 }
 
 /// Let the demo agent's pauses pass.
+/// A picture with some shape to it, as PNG.
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        let (dx, dy) = (x as f32 / width as f32 - 0.7, y as f32 / height as f32 - 0.35);
+        let sun = dx * dx + dy * dy < 0.02;
+        image::Rgb(if sun { [250, 204, 90] } else { [40, (90 + 90 * y / height) as u8, 170 + (x % 7) as u8] })
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut png, image::ImageFormat::Png).expect("encode");
+    png.into_inner()
+}
+
+#[gpui_kit::test]
+fn attached_files_reach_the_agent_every_time_and_are_stored_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (_, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let sun = Attachment::new("sun.png", &picture(120, 90)).expect("picture");
+    let size = sun.size();
+    let input = UserInput { text: "What is this?".into(), attachments: vec![sun] };
+    ws.update(cx, |ws, cx| ws.send(input.clone(), cx));
+    let content = |run: usize| {
+        let input = serde_json::to_value(&client.runs.borrow()[run].0).expect("json");
+        (input["messages"][0]["content"].clone(), input["state"].clone())
+    };
+    let sent = content(0).0;
+    assert_eq!(sent[1]["type"], "image");
+
+    // The agent sends all of it back, as LangGraph does.
+    let (thread, run) = {
+        let runs = client.runs.borrow();
+        (runs[0].0.thread_id.clone(), runs[0].0.run_id.clone())
+    };
+    let echo = json!([{"id": "u", "role": "user", "content": sent}]);
+    let user = json!({"id": client.runs.borrow()[0].0.messages[0].id(), "role": "user", "content": sent});
+    let events: Vec<Event> = [
+        json!({"type": "RUN_STARTED", "threadId": thread, "runId": run}),
+        json!({"type": "STATE_SNAPSHOT", "snapshot": {"seen": echo}}),
+        json!({"type": "MESSAGES_SNAPSHOT", "messages": [user, {"id": "a", "role": "assistant", "content": "The sun."}]}),
+        json!({"type": "RUN_FINISHED", "threadId": thread, "runId": run}),
+    ]
+    .into_iter()
+    .map(ev)
+    .collect();
+    stream(&client, 0, &events);
+    cx.executor().advance_clock(std::time::Duration::from_millis(20));
+    cx.run_until_parked();
+
+    // Stored once, although it came back twice.
+    let stored = ws.read_with(cx, |ws, _| {
+        let log = ws.store.as_ref().expect("store").log(&thread).expect("log");
+        log.iter().map(|(entry, _)| serde_json::to_string(entry).expect("json").len()).sum::<usize>()
+    });
+    assert!(size > 1_000 && stored < size * 4 / 3 + 2_500, "{stored} bytes for a file of {size}");
+
+    // After reopening the chat the agent still gets the whole file, in its state too.
+    ws.update(cx, |ws, cx| {
+        ws.new_chat(cx);
+        ws.open_thread(&thread, cx);
+        ws.send("And this?".into(), cx);
+    });
+    let (messages, state) = content(1);
+    assert_eq!((&messages, &state["seen"]), (&sent, &echo));
+    answer(cx, &client, 1, "Still the sun.");
+
+    // An edited question keeps its files.
+    let id = ws.read_with(cx, |ws, cx| ws.model().read(cx).thread.messages[0].id.clone());
+    ws.update(cx, |ws, cx| ws.send_again(&id, Some("What colour?".into()), cx));
+    let edited = content(2).0;
+    assert_eq!((&edited[0]["text"], &edited[1]), (&json!("What colour?"), &sent[1]));
+}
+
 fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
     for _ in 0..2_000 {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
@@ -679,6 +761,50 @@ fn demo_screenshots() {
         events.update(cx, |events, cx| events.select(Some(3), cx));
     });
     shot(&mut cx, "demo_events.png");
+    // Files: waiting in the composer, then sent.
+    let files = [
+        Attachment::new("sunset.png", &picture(1600, 1000)).expect("picture"),
+        Attachment::new("Quarterly report with a rather long name (final).pdf", b"%PDF-1.4").expect("pdf"),
+        Attachment::new("notes.md", "a line\n".repeat(400).as_bytes()).expect("text"),
+    ];
+    let folder = std::env::temp_dir().join(format!("sewana-attach-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let paths: Vec<PathBuf> = files.iter().map(|f| folder.join(&f.name)).collect();
+    for (file, path) in files.iter().zip(&paths) {
+        std::fs::write(path, file.bytes().expect("bytes")).expect("write");
+    }
+    std::fs::write(folder.join("letter.docx"), b"PK\x03\x04\xff\xfe").expect("write");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            ws.new_chat(cx);
+            let paths = paths.into_iter().chain([folder.join("letter.docx")]).collect();
+            ws.chat.update(cx, |chat, cx| chat.attach_files(paths, cx));
+        })
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "attach_first_frame.png"); // asks for the thumbnail
+    cx.run_until_parked();
+    shot(&mut cx, "attach_waiting.png");
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        let chat = ws.read(cx).chat.clone();
+        sewana_ui::ChatView::set_draft(&chat, "What do these have in common?", window, cx);
+        window.render_frame(cx);
+        window.click("send", cx);
+    });
+    for _ in 0..200 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    shot(&mut cx, "attach_first_frame.png");
+    cx.run_until_parked();
+    shot(&mut cx, "attach_sent.png");
+    std::fs::remove_dir_all(&folder).expect("clean up");
+    cx.update(|cx| {
+        ws.update(cx, |ws, cx| {
+            let first = ws.threads().last().expect("the first chat").id.clone();
+            ws.open_thread(&first, cx);
+        })
+    });
     // An edited message: the version switcher, and the editor open on it.
     cx.update(|cx| {
         ws.update(cx, |ws, cx| {
@@ -982,7 +1108,7 @@ fn run_frames(frames: Vec<Vec<Event>>, user: &str) -> (FrameStats, String) {
             let ws = cx.new(|cx| {
                 let ws = workspace(window, cx);
                 let m = ws.model().clone();
-                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user.into(), None, cx));
+                m.update(cx, |m, cx| m.add_user_message("user-1".into(), user, None, cx));
                 model = Some(m);
                 ws
             });

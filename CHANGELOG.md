@@ -11,6 +11,8 @@ version numbers.
   open an exported one, and replay a chat without running the agent.
 - The timeline shows input and output tokens, the model, and a total for the chat, when the agent
   reports them. PydanticAI agents now do; `adapt(agent, include_usage=False)` turns it off.
+- Attach images, PDFs and text files to a message: with the paperclip button, by pasting, or by
+  dropping them on the chat. Up to 10 MB per message.
 
 ## 0.2.0 (2026-12-28)
 

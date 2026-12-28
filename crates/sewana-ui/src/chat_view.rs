@@ -1,11 +1,13 @@
 //! The conversation: a virtualized message list, tool call cards with approvals, and the
 //! composer.
 
+mod attachments;
+
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
     assets::IconName as MoreIcons,
     component::{
@@ -26,7 +28,8 @@ use gpui_kit::{
 use serde_json::{Value, json};
 use sewana_core::Interrupt;
 use sewana_store::{
-    Change, ChatMessage, Role, RunStatus, SubagentStatus, Thread, ToolCallState, ToolCallStatus,
+    Attachment, Change, ChatMessage, Role, RunStatus, SubagentStatus, Thread, ToolCallState, ToolCallStatus,
+    UserInput,
 };
 
 use crate::{
@@ -39,14 +42,16 @@ use crate::{
 /// What the user asked for; the app turns these into runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatEvent {
-    Send(String),
+    /// It carries files only from an [attachable](ChatView::set_attachable) chat.
+    Send(UserInput),
     Cancel,
     /// Answer one pending interrupt.
     Answer {
         interrupt_id: String,
         approved: bool,
     },
-    /// Go back to a user message and send `text` in its place, as a new version of the chat.
+    /// Go back to a user message and send `text` in its place, with the same files, as a new
+    /// version of the chat.
     /// This and the events below only come from a [rewindable](ChatView::set_rewindable) chat.
     Edit {
         message_id: String,
@@ -92,6 +97,13 @@ pub struct ChatView {
     /// Offer to edit, retry and branch.
     rewindable: bool,
     editing: Option<Editing>,
+    /// Offer to attach files.
+    attachable: bool,
+    attachments: Vec<Attachment>,
+    attach_error: Option<SharedString>,
+    /// Batches of files being read; sending waits for them.
+    reading: usize,
+    pictures: HashMap<usize, attachments::Picture>,
     /// Versions to switch between, by user message (0 is the first): shown version, count.
     versions: HashMap<usize, (usize, usize)>,
     title: SharedString,
@@ -140,6 +152,11 @@ impl ChatView {
             answered: HashMap::new(),
             rewindable: false,
             editing: None,
+            attachable: false,
+            attachments: Vec::new(),
+            attach_error: None,
+            reading: 0,
+            pictures: HashMap::new(),
             versions: HashMap::new(),
             title: "New chat".into(),
             subtitle: SharedString::default(),
@@ -229,7 +246,9 @@ impl ChatView {
     fn submit_edit(&mut self, cx: &mut Context<Self>) {
         let Some(editing) = &self.editing else { return };
         let text = editing.input.read(cx).value().trim().to_string();
-        if text.is_empty() || !self.connected || self.model.read(cx).thread.is_running() {
+        let thread = &self.model.read(cx).thread;
+        let has_files = thread.message(&editing.message_id).is_some_and(|m| !m.attachments.is_empty());
+        if (text.is_empty() && !has_files) || !self.connected || thread.is_running() {
             return;
         }
         let message_id = editing.message_id.clone();
@@ -271,11 +290,13 @@ impl ChatView {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() || !self.connected || self.model.read(cx).thread.is_running() {
+        let nothing = text.is_empty() && self.attachments.is_empty();
+        if nothing || self.reading > 0 || !self.connected || self.model.read(cx).thread.is_running() {
             return;
         }
         self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-        cx.emit(ChatEvent::Send(text));
+        self.attach_error = None;
+        cx.emit(ChatEvent::Send(UserInput { text, attachments: std::mem::take(&mut self.attachments) }));
     }
 
     fn on_thread_changed(&mut self, event: &ThreadChanged, cx: &mut Context<Self>) {
@@ -302,6 +323,7 @@ impl ChatView {
             self.answered.clear();
             self.editing = None;
             updates.clear();
+            self.drop_old_pictures(cx);
         }
         for (state, content) in updates {
             state.update(cx, |state, cx| state.set_text(&content, cx));
@@ -412,12 +434,14 @@ impl ChatView {
             }
             Role::User => {
                 let state = self.text_state(&message, cx);
+                let files = self.render_sent_files(&message, cx);
                 let busy = !self.connected || self.model.read(cx).thread.is_running();
                 let edit_id = message.id.clone();
                 v_flex()
                     .w_full()
                     .items_end()
                     .gap_1()
+                    .children(files)
                     .child(
                         h_flex()
                             .group("user-message")
@@ -440,17 +464,19 @@ impl ChatView {
                                     ),
                                 )
                             })
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("msg-{}", message.id)))
-                                    .max_w(px(620.))
-                                    .px_3()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .bg(theme.secondary)
-                                    .text_color(theme.secondary_foreground)
-                                    .child(TextView::new(&state)),
-                            ),
+                            .when(!message.content.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("msg-{}", message.id)))
+                                        .max_w(px(620.))
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .bg(theme.secondary)
+                                        .text_color(theme.secondary_foreground)
+                                        .child(TextView::new(&state)),
+                                )
+                            }),
                     )
                     .children(self.render_versions(id, cx))
                     .into_any_element()
@@ -510,7 +536,7 @@ impl ChatView {
                             .flex_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("The current version is kept."),
+                            .child("The current version is kept, and so are attached files."),
                     )
                     .child(
                         Button::new("edit-cancel")
@@ -967,6 +993,9 @@ impl Render for ChatView {
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.submit(window, cx)))
         };
 
+        let files = self.render_waiting_files(cx);
+        let attach = self.render_attach_button(cx);
+        let paste = cx.entity().downgrade();
         let composer = div().w_full().max_w(px(860.)).mx_auto().px_4().pb_4().pt_2().child(
             v_flex()
                 .gap_2()
@@ -975,23 +1004,24 @@ impl Render for ChatView {
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.background)
-                .child(Textarea::new(&self.composer).appearance(false).disabled(!self.connected))
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(if self.connected {
-                            ""
-                        } else {
-                            "Connect to an agent to start"
-                        }))
-                        .child(send),
-                ),
+                .children(files)
+                .child(Textarea::new(&self.composer).appearance(false).disabled(!self.connected).on_paste(
+                    move |item, _, cx| paste.update(cx, |this, cx| this.paste(item, cx)).unwrap_or(false),
+                ))
+                .child(h_flex().justify_between().gap_2().child(attach).child(send)),
         );
 
         v_flex()
             .id("chat-view")
             .size_full()
             .bg(theme.background)
+            .when(self.attachable && self.connected, |el| {
+                el.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target)).on_drop(
+                    cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        this.attach_files(paths.paths().to_vec(), cx)
+                    }),
+                )
+            })
             .child(header)
             .child(div().flex_1().min_h_0().relative().child(list).when(empty, |el| {
                 el.child(
@@ -1013,7 +1043,7 @@ impl Render for ChatView {
                                 .label(text.clone())
                                 .disabled(!self.connected)
                                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                                    cx.emit(ChatEvent::Send(message.to_string()))
+                                    cx.emit(ChatEvent::Send(message.as_ref().into()))
                                 }))
                         })),
                 )

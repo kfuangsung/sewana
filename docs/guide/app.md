@@ -43,6 +43,20 @@ The agent gets a new thread each time, with the messages and shared state from b
 What it did in the outside world is not undone: files it changed stay changed, and tools it runs
 again really run again.
 
+## Attach files
+
+Add files with the paperclip button, paste them (screenshots too), or drop them on the chat.
+Sewana sends images (PNG, JPEG, GIF, WebP; it converts BMP and TIFF), PDFs, and text files such as
+code, CSV or Markdown. A message can carry up to 10 MB, and one text file up to 256 KB.
+
+The agent's model has to be able to read them. Many models read images, fewer read PDFs, and some
+have lower size limits; if one refuses, its error appears in the chat. Text files work with every
+model, because their content is added to your message as text.
+
+Files are saved in the chat history on your computer and sent to the agent again with every
+message in that chat, like the rest of the conversation. If the agent is behind a proxy or on a
+cloud service, its limit on request size applies to the whole chat.
+
 ## Approvals
 
 When the agent pauses for you, the tool card turns amber with **Approve / Reject**. Once

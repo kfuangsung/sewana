@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{Context, EventEmitter};
 use sewana_core::Event;
-use sewana_store::{Change, LogEntry, Role, RunStatus, Thread, TimedEntry};
+use sewana_store::{Change, LogEntry, Role, RunStatus, Thread, TimedEntry, UserInput};
 
 /// One conversation, shared by the chat view and the side panels.
 pub struct ThreadModel {
@@ -51,9 +51,16 @@ impl ThreadModel {
     }
 
     /// Add a message the user sent at `at_ms`.
-    pub fn add_user_message(&mut self, id: String, text: String, at_ms: Option<u64>, cx: &mut Context<Self>) {
-        self.thread.add_user_message(id.clone(), text.clone());
-        self.log.push((LogEntry::User { id: id.clone(), text }, at_ms));
+    pub fn add_user_message(
+        &mut self,
+        id: String,
+        input: impl Into<UserInput>,
+        at_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let input = input.into();
+        self.thread.add_user_message(id.clone(), input.clone());
+        self.log.push((LogEntry::user(id.clone(), input), at_ms));
         cx.emit(ThreadChanged { changes: vec![Change::Message(id)] });
         cx.notify();
     }

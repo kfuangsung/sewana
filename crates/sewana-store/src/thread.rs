@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sewana_core::{
     AssistantMessage, Context, Interrupt, Message, MessageExtra, ReasoningMessage, ResumeEntry,
-    RunAgentInput, TextMessage, TokenUsage, Tool, ToolCall, ToolContent, ToolMessage, UserContent,
-    UserMessage,
+    RunAgentInput, TextMessage, TokenUsage, Tool, ToolCall, ToolContent, ToolMessage, UserMessage,
 };
 
-use crate::capabilities::Capabilities;
+use crate::{
+    attachment::{Attachment, Media, UserInput, user_content},
+    capabilities::Capabilities,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +50,9 @@ pub struct ChatMessage {
     pub id: String,
     pub role: Role,
     pub content: String,
+    /// Files the user sent with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Tool calls this assistant message made, in order.
@@ -76,6 +81,7 @@ impl ChatMessage {
             id: id.into(),
             role,
             content: String::new(),
+            attachments: Vec::new(),
             name: None,
             tool_call_ids: Vec::new(),
             tool_call_id: None,
@@ -87,10 +93,13 @@ impl ChatMessage {
         }
     }
 
-    /// Nothing to show: no text, no tool calls, no activity (PydanticAI opens one before
+    /// Nothing to show: no text, no files, no tool calls, no activity (PydanticAI opens one before
     /// every tool call).
     pub fn is_empty(&self) -> bool {
-        self.content.trim().is_empty() && self.tool_call_ids.is_empty() && self.activity.is_none()
+        self.content.trim().is_empty()
+            && self.attachments.is_empty()
+            && self.tool_call_ids.is_empty()
+            && self.activity.is_none()
     }
 }
 
@@ -320,16 +329,26 @@ impl Thread {
     }
 
     /// Add the user's message locally, before the run that answers it starts.
-    pub fn add_user_message(&mut self, id: impl Into<String>, text: impl Into<String>) {
+    pub fn add_user_message(&mut self, id: impl Into<String>, input: impl Into<UserInput>) {
+        let input = input.into();
         let mut message = ChatMessage::new(id, Role::User);
-        message.content = text.into();
+        message.content = input.text;
+        message.attachments = input.attachments;
         self.push_message(message);
     }
 
-    /// A title for lists: the first user message, shortened.
+    /// The files in this chat.
+    pub fn media(&self) -> Media {
+        Media::new(self.messages.iter().map(|m| (m.id.as_str(), m.attachments.as_slice())))
+    }
+
+    /// A title for lists: the first user message, or the file it brought, shortened.
     pub fn derived_title(&self) -> Option<String> {
         let first = self.main_messages().find(|m| m.role == Role::User)?;
-        let line = first.content.lines().next().unwrap_or("").trim();
+        let mut line = first.content.lines().next().unwrap_or("").trim();
+        if let ("", Some(file)) = (line, first.attachments.first()) {
+            line = &file.name;
+        }
         if line.is_empty() {
             return None;
         }
@@ -351,7 +370,7 @@ impl Thread {
             let message = match m.role {
                 Role::User => Message::User(UserMessage {
                     id: m.id.clone(),
-                    content: UserContent::Text(m.content.clone()),
+                    content: user_content(&m.content, &m.attachments),
                     name: m.name.clone(),
                     extra,
                 }),
@@ -412,6 +431,7 @@ impl Thread {
     ) -> RunAgentInput {
         let mut input = RunAgentInput::new(self.id.clone(), run_id, self.to_messages());
         input.state = self.state.clone();
+        self.media().restore(&mut input.state);
         input.tools = tools;
         input.context = context;
         input

@@ -7,6 +7,7 @@
 use serde_json::Value;
 use sewana_core::{Event, Interrupt, RunOutcome, SubagentOutcome, apply_patch};
 
+use crate::attachment::read_user_content;
 use crate::thread::{
     ChatMessage, Issue, Role, RunState, RunStatus, Stamp, StepState, SubagentState, SubagentStatus, Thread,
     ToolCallState, ToolCallStatus,
@@ -697,7 +698,9 @@ impl Thread {
             match message {
                 sewana_core::Message::User(u) => {
                     m.role = Role::User;
-                    m.content = u.content.text();
+                    let copy = read_user_content(&id, &u.content, &m.attachments);
+                    m.content = copy.text;
+                    m.attachments = copy.attachments;
                     m.name = u.name.clone();
                     m.subagent_run_id = u.extra.subagent_run_id.clone();
                 }

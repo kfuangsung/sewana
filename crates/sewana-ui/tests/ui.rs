@@ -210,3 +210,73 @@ fn the_event_log_groups_deltas_and_can_be_searched(cx: &mut TestAppContext) {
     h.model.update(cx, |model, cx| model.replace(Thread::new("other"), cx));
     assert!(shown(cx).is_empty());
 }
+
+#[gpui_kit::test]
+fn files_can_be_attached_pasted_removed_and_sent(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat};
+
+    cx.executor().allow_parking(); // real files
+    let h = open(cx, "");
+    let folder = std::env::temp_dir().join(format!("sewana-ui-attach-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let (notes, letter) = (folder.join("notes.md"), folder.join("letter.docx"));
+    std::fs::write(&notes, "# Notes").expect("write");
+    std::fs::write(&letter, b"PK\x03\x04\xff\xfe").expect("write");
+    let names = |cx: &mut TestAppContext| -> Vec<String> {
+        h.chat.read_with(cx, |chat, _| chat.attachments().iter().map(|a| a.name.clone()).collect())
+    };
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(h.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+    // An app that has not asked for it gets no button, and no files.
+    cx.update_window(h.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attach").is_none());
+    })
+    .expect("frame");
+    h.chat.update(cx, |chat, cx| chat.attach_files(vec![notes.clone()], cx));
+    cx.run_until_parked();
+    assert!(names(cx).is_empty());
+
+    h.chat.update(cx, |chat, cx| chat.set_attachable(true, cx));
+    click(cx, "attach");
+    let chosen = vec![notes, letter];
+    cx.simulate_path_prompt_response(move |_| Some(chosen));
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["notes.md"], "the document is refused, the rest still added");
+
+    // A copied picture is attached; text that comes with a picture is pasted as text.
+    let png = Image::from_bytes(ImageFormat::Png, b"\x89PNG\r\n\x1a\n...".to_vec());
+    let chat = h.chat.clone();
+    let paste = |cx: &mut TestAppContext, entries: Vec<ClipboardEntry>| {
+        cx.write_to_clipboard(ClipboardItem { entries });
+        let chat = chat.clone();
+        cx.update_window(h.window, |_, window, cx| {
+            window.render_frame(cx);
+            ChatView::focus_composer(&chat, window, cx);
+            window.render_frame(cx);
+            window.press(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, cx);
+        })
+        .expect("paste");
+        cx.run_until_parked();
+    };
+    paste(cx, vec![ClipboardEntry::Image(png.clone())]);
+    assert_eq!(names(cx), ["notes.md", "Pasted image.png"]);
+    let cell = ClipboardEntry::String(ClipboardString::new("one cell".into()));
+    paste(cx, vec![ClipboardEntry::Image(png), cell]);
+    assert_eq!(names(cx).len(), 2);
+
+    click(cx, "remove-attachment-0");
+    click(cx, "send");
+    let events = h.events.borrow().clone();
+    let [ChatEvent::Send(input)] = events.as_slice() else { panic!("{events:?}") };
+    assert_eq!((input.text.as_str(), input.attachments.len()), ("one cell", 1));
+    assert_eq!(input.attachments[0].name, "Pasted image.png");
+    assert!(names(cx).is_empty());
+    std::fs::remove_dir_all(&folder).expect("clean up");
+}

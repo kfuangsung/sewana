@@ -75,14 +75,26 @@ fn delta_key(entry: &LogEntry) -> Option<(&'static str, &str)> {
 
 fn to_value(entry: &LogEntry) -> Value {
     match entry {
-        LogEntry::User { id, text } => serde_json::json!({"id": id, "role": "user", "content": text}),
+        LogEntry::User { id, text, attachments } => {
+            let mut value = serde_json::json!({"id": id, "role": "user", "content": text});
+            if !attachments.is_empty() {
+                let files = attachments.iter();
+                value["attachments"] = files
+                    .map(|a| serde_json::json!({"name": a.name, "mimeType": a.mime_type, "bytes": a.size()}))
+                    .collect();
+            }
+            value
+        }
         LogEntry::Event { event } => serde_json::from_str(&event.to_json()).unwrap_or_default(),
     }
 }
 
 fn matches(entry: &LogEntry, search: &str) -> bool {
     let text = match entry {
-        LogEntry::User { text, .. } => format!("user message {text}"),
+        LogEntry::User { text, attachments, .. } => {
+            let files: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
+            format!("user message {text} {}", files.join(" "))
+        }
         LogEntry::Event { event } => event.to_json(),
     };
     text.to_lowercase().contains(search)

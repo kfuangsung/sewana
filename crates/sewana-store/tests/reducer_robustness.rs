@@ -192,7 +192,7 @@ fn persistence_round_trip() {
     let mut store = Store::open_in_memory().expect("db");
     store.create_thread("t", None, "http://localhost:8000", 1).expect("create");
     let (_, path) = common::goldens().into_iter().find(|(n, _)| n == "langgraph/tool_call").expect("golden");
-    let mut entries = vec![(LogEntry::User { id: "u1".into(), text: "Weather?".into() }, Some(10))];
+    let mut entries = vec![(LogEntry::user("u1", "Weather?"), Some(10))];
     entries.extend(common::events(&path).into_iter().map(|event| (LogEntry::Event { event }, Some(20))));
     store.append("t", &entries).expect("append");
 

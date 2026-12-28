@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use serde_json::json;
 use sewana_core::{Event, ResumeEntry};
-use sewana_store::{LogEntry, PersistError, Store, Thread, ThreadSummary, Variants};
+use sewana_store::{LogEntry, Media, PersistError, Store, Thread, ThreadSummary, UserInput, Variants};
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport, TransportError};
 use sewana_ui::{ChatEvent, ChatView, PanelEvent, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
@@ -91,7 +91,7 @@ pub struct Workspace {
     settings: Settings,
     tokens: Rc<dyn TokenStore>,
     /// The connection whose token the keychain is fetching, and a message to send after.
-    waiting_for_token: Option<(String, Option<String>)>,
+    waiting_for_token: Option<(String, Option<UserInput>)>,
     /// Write settings changes to disk (off in tests).
     persist_settings: bool,
     store: Option<Store>,
@@ -279,6 +279,7 @@ impl Workspace {
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
             chat.set_rewindable(history, cx);
+            chat.set_attachable(true, cx);
         });
     }
 
@@ -405,7 +406,7 @@ impl Workspace {
             return;
         }
         match event {
-            ChatEvent::Send(text) => self.send(text, cx),
+            ChatEvent::Send(input) => self.send(input, cx),
             ChatEvent::Cancel => {
                 if let Some(run) = &self.active {
                     run.handle.cancel();
@@ -471,16 +472,19 @@ impl Workspace {
         true
     }
 
-    /// Go back to a user message and send it again, or `text` instead, as a new version.
+    /// Go back to a user message and send it again, or `text` with its files, as a new version.
     fn send_again(&mut self, message_id: &str, text: Option<String>, cx: &mut Context<Self>) {
         let Some(nth) = self.user_message_number(message_id, cx) else { return };
-        let original = self.model.read(cx).thread.message(message_id).map(|m| m.content.clone());
-        let Some(text) = text.or(original) else { return };
+        let Some(original) = self.model.read(cx).thread.message(message_id) else { return };
+        let input = UserInput {
+            text: text.unwrap_or_else(|| original.content.clone()),
+            attachments: original.attachments.clone(),
+        };
         if self.waiting_for_token.is_some() {
             return self.notify_error("Waiting for the system keychain to unlock the token…", cx);
         }
         if self.copy_chat(|store, from, id| store.add_variant(from, id, nth, now_ms()), cx) {
-            self.send(text, cx);
+            self.send(input, cx);
         }
     }
 
@@ -522,7 +526,7 @@ impl Workspace {
         }
     }
 
-    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+    pub fn send(&mut self, input: UserInput, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else {
             return self.notify_error("Add or pick an agent first.", cx);
         };
@@ -531,7 +535,7 @@ impl Workspace {
             return self.notify_error("Wait for the current run to finish, or stop it.", cx);
         }
         if let Some((_, message)) = &mut self.waiting_for_token {
-            *message = Some(text);
+            *message = Some(input);
             self.notice = Some(("Waiting for the system keychain to unlock the token…".into(), false));
             return cx.notify();
         }
@@ -541,9 +545,9 @@ impl Workspace {
         let thread_id = self.ensure_thread(cx);
         let message_id = new_id("user");
         let at = Some(now_ms());
-        let entry = (LogEntry::User { id: message_id.clone(), text: text.clone() }, at);
+        let entry = (LogEntry::user(message_id.clone(), input.clone()), at);
         self.persist(&thread_id, &[entry], cx);
-        self.model.update(cx, |model, cx| model.add_user_message(message_id, text, at, cx));
+        self.model.update(cx, |model, cx| model.add_user_message(message_id, input, at, cx));
         // Name the chat after its first message.
         let first =
             self.model.read(cx).thread.main_messages().filter(|m| m.role == sewana_store::Role::User).count()
@@ -594,6 +598,7 @@ impl Workspace {
         let updates = handle.updates.clone();
         let run_id = handle.run_id.clone();
         let task_thread = thread_id.clone();
+        let media = self.model.read(cx).thread.media();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
                 let Ok(first) = updates.recv().await else { break };
@@ -605,7 +610,8 @@ impl Workspace {
                     }
                 }
                 let finished = batch.iter().any(|u| matches!(u, RunUpdate::Done | RunUpdate::Failed(_)));
-                let alive = this.update(cx, |ws, cx| ws.on_updates(&task_thread, &run_id, batch, cx)).is_ok();
+                let alive =
+                    this.update(cx, |ws, cx| ws.on_updates(&task_thread, &run_id, &media, batch, cx)).is_ok();
                 if finished || !alive {
                     break;
                 }
@@ -623,11 +629,22 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_updates(&mut self, thread_id: &str, run_id: &str, batch: Vec<RunUpdate>, cx: &mut Context<Self>) {
+    /// `media` holds the files of the chat, which agents send back with it.
+    fn on_updates(
+        &mut self,
+        thread_id: &str,
+        run_id: &str,
+        media: &Media,
+        batch: Vec<RunUpdate>,
+        cx: &mut Context<Self>,
+    ) {
         let mut events: Vec<(Event, Option<u64>)> = Vec::new();
         for update in batch {
             match update {
-                RunUpdate::Event(event) => events.push((event, Some(now_ms()))),
+                RunUpdate::Event(mut event) => {
+                    media.shrink(&mut event);
+                    events.push((event, Some(now_ms())))
+                }
                 RunUpdate::Warning(warning) => {
                     self.notice = Some((format!("{warning}").into(), false));
                 }
@@ -1100,7 +1117,7 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
                     workspace.add_connection(Connection::demo(), cx);
                 }
                 if let Some(text) = &args.send {
-                    workspace.send(text.clone(), cx);
+                    workspace.send(text.clone().into(), cx);
                 }
                 workspace
             });

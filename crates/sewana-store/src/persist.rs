@@ -10,7 +10,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sewana_core::Event;
 
-use crate::thread::Thread;
+use crate::{
+    attachment::{Attachment, UserInput},
+    thread::Thread,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PersistError {
@@ -30,10 +33,19 @@ pub enum LogEntry {
     User {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     Event {
         event: Event,
     },
+}
+
+impl LogEntry {
+    pub fn user(id: impl Into<String>, input: impl Into<UserInput>) -> Self {
+        let UserInput { text, attachments } = input.into();
+        LogEntry::User { id: id.into(), text, attachments }
+    }
 }
 
 /// A row of the thread list.
@@ -411,7 +423,10 @@ impl Thread {
     /// Apply one persisted log entry.
     pub fn apply_entry(&mut self, entry: &LogEntry, at_ms: Option<u64>) {
         match entry {
-            LogEntry::User { id, text } => self.add_user_message(id.clone(), text.clone()),
+            LogEntry::User { id, text, attachments } => {
+                let input = UserInput { text: text.clone(), attachments: attachments.clone() };
+                self.add_user_message(id.clone(), input)
+            }
             LogEntry::Event { event } => {
                 self.apply_at(event, at_ms);
             }

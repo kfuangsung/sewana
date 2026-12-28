@@ -87,7 +87,7 @@ mod tests {
         let recording = Recording {
             title: Some("Canals \"and\" more\n".into()),
             entries: vec![
-                (LogEntry::User { id: "u".into(), text: "hi\nthere".into() }, Some(5)),
+                (LogEntry::user("u", "hi\nthere"), Some(5)),
                 (LogEntry::Event { event: Event::from_json(EVENT).expect("event") }, Some(7)),
                 (
                     LogEntry::Event {

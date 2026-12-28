@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui_kit::{AsyncApp, Context, PathPromptOptions, Task, WeakEntity};
-use sewana_store::{LogEntry, Recording, TimedEntry};
+use sewana_store::{LogEntry, Recording, TimedEntry, UserInput};
 
 use super::{Workspace, new_id, now_ms};
 
@@ -193,9 +193,9 @@ impl Workspace {
             for (entry, at) in batch {
                 match entry {
                     LogEntry::Event { event } => events.push((event, at)),
-                    LogEntry::User { id, text } => {
+                    LogEntry::User { id, text, attachments } => {
                         model.apply_batch(&std::mem::take(&mut events), cx);
-                        model.add_user_message(id, text, at, cx);
+                        model.add_user_message(id, UserInput { text, attachments }, at, cx);
                     }
                 }
             }
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn waits_are_shortened_and_never_negative() {
-        let entry = || LogEntry::User { id: "u".into(), text: "t".into() };
+        let entry = || LogEntry::user("u", "t");
         let log: Vec<TimedEntry> =
             [Some(5_000), Some(5_040), Some(65_000), Some(1), None].map(|at| (entry(), at)).into();
         let ms: Vec<u128> = waits(&log).iter().map(Duration::as_millis).collect();

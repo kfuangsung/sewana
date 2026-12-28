@@ -24,6 +24,7 @@
 //! assert!(!thread.is_running());
 //! ```
 
+pub mod attachment;
 pub mod capabilities;
 pub mod persist;
 pub mod recording;
@@ -31,6 +32,7 @@ pub mod reducer;
 pub mod thread;
 pub mod transcript;
 
+pub use attachment::{Attachment, AttachmentError, MAX_MESSAGE_BYTES, Media, UserInput};
 pub use capabilities::Capabilities;
 pub use persist::{LogEntry, PersistError, Store, ThreadSummary, Variants};
 pub use recording::{Recording, RecordingError, TimedEntry};

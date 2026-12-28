@@ -170,8 +170,8 @@ impl Workspace {
                         cx,
                     ),
                 }
-                if let Some(text) = message {
-                    ws.send(text, cx);
+                if let Some(input) = message {
+                    ws.send(input, cx);
                 }
                 ws.maybe_resume(cx);
                 cx.notify();

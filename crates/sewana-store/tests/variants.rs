@@ -5,7 +5,7 @@ use sewana_store::{LogEntry, Store, Variants};
 
 fn turn(store: &mut Store, thread: &str, text: &str, now: u64) {
     let run = format!("{thread}-{text}");
-    let mut entries = vec![LogEntry::User { id: format!("u-{run}"), text: text.into() }];
+    let mut entries = vec![LogEntry::user(format!("u-{run}"), text)];
     for line in [
         format!(r#"{{"type":"RUN_STARTED","threadId":"{thread}","runId":"{run}"}}"#),
         format!(r#"{{"type":"STATE_SNAPSHOT","snapshot":{{"last":"{text}"}}}}"#),

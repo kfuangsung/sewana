@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, SharedString, assets::Assets as ComponentAssets};
 
-gpui_kit::assets::icon_assets!(MoreIcons, [Pencil, GitBranch]);
+gpui_kit::assets::icon_assets!(MoreIcons, [FileText, GitBranch, Image, Paperclip, Pencil]);
 
 /// Give this to `application().with_assets(…)`.
 pub struct Assets;
