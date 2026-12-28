@@ -17,6 +17,9 @@ version numbers.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
   The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
   for other AG-UI clients, hanging up still cancels the run.
+- Bearer tokens move from `settings.json` to the system keychain (macOS Keychain, Windows
+  Credential Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
+  a keychain they stay in the file, which only your user can now read.
 
 ## 0.1.0 (2026-12-09)
 

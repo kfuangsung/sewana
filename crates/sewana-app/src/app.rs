@@ -35,6 +35,10 @@ use crate::{
     tail::now_ms,
 };
 
+mod tokens;
+
+use tokens::{Keychain, TokenStore};
+
 actions!(
     sewana,
     [
@@ -82,6 +86,9 @@ struct ActiveRun {
 
 pub struct Workspace {
     settings: Settings,
+    tokens: Rc<dyn TokenStore>,
+    /// The connection whose token the keychain is fetching, and a message to send after.
+    waiting_for_token: Option<(String, Option<String>)>,
     /// Write settings changes to disk (off in tests).
     persist_settings: bool,
     store: Option<Store>,
@@ -104,6 +111,16 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What a [`Workspace`] is built from. Tests bring their own.
+pub struct Parts {
+    pub settings: Settings,
+    pub store: Option<Store>,
+    pub store_error: Option<String>,
+    pub client: Rc<dyn AgentClient>,
+    pub tokens: Rc<dyn TokenStore>,
+    pub persist_settings: bool,
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
@@ -111,23 +128,18 @@ impl Workspace {
             Ok(store) => (Some(store), None),
             Err(err) => (None, Some(format!("History is off: {err}"))),
         };
-        let transport = match Transport::new() {
+        let client = match Transport::new() {
             Ok(t) => Rc::new(t),
             Err(err) => panic!("cannot start the transport runtime: {err}"),
         };
-        Self::with_parts(settings, store, store_error, transport, true, window, cx)
+        let parts =
+            Parts { settings, store, store_error, client, tokens: Rc::new(Keychain), persist_settings: true };
+        Self::with_parts(parts, window, cx)
     }
 
     /// Build a workspace from explicit parts (tests use an in-memory store).
-    pub fn with_parts(
-        settings: Settings,
-        store: Option<Store>,
-        store_error: Option<String>,
-        client: Rc<dyn AgentClient>,
-        persist_settings: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn with_parts(parts: Parts, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Parts { settings, store, store_error, client, tokens, persist_settings } = parts;
         let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
         let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
         let panel = cx.new(|cx| SidePanel::new(model.clone(), cx));
@@ -154,6 +166,8 @@ impl Workspace {
             .cloned();
         let mut workspace = Workspace {
             settings,
+            tokens,
+            waiting_for_token: None,
             persist_settings,
             store,
             client,
@@ -172,6 +186,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         apply_theme(workspace.settings.theme, window, cx);
+        workspace.migrate_tokens(cx);
         workspace.select_connection(connection, cx);
         workspace
     }
@@ -246,7 +261,7 @@ impl Workspace {
         self.connection = connection;
         self.refresh_threads();
         self.new_chat(cx);
-        self.fetch_info(cx);
+        self.load_token(cx);
     }
 
     fn fetch_info(&mut self, cx: &mut Context<Self>) {
@@ -392,6 +407,11 @@ impl Workspace {
         if self.active.is_some() {
             return self.notify_error("Wait for the current run to finish, or stop it.", cx);
         }
+        if let Some((_, message)) = &mut self.waiting_for_token {
+            *message = Some(text);
+            self.notice = Some(("Waiting for the system keychain to unlock the token…".into(), false));
+            return cx.notify();
+        }
         if !self.agent_info.contains_key(&connection.id) {
             self.fetch_info(cx); // the agent may have started since we last asked
         }
@@ -421,8 +441,8 @@ impl Workspace {
             return;
         }
         let Some(connection) = self.connection.clone() else { return };
-        if self.active.is_some() {
-            return;
+        if self.active.is_some() || self.waiting_for_token.is_some() {
+            return; // once the token is here, this runs again
         }
         let entries: Vec<ResumeEntry> = pending
             .iter()
@@ -540,9 +560,7 @@ impl Workspace {
         let sub = cx.subscribe(&form, |this, _, event: &ConnectFormEvent, cx| match event {
             ConnectFormEvent::Save(connection) => {
                 let connection = connection.clone();
-                this.settings.connections.retain(|c| c.id != connection.id);
-                this.settings.connections.push(connection.clone());
-                this.save_settings();
+                this.replace_connection(connection.clone(), cx);
                 this.connect_form = None;
                 this.select_connection(Some(connection), cx);
             }
@@ -580,6 +598,9 @@ impl Workspace {
     }
 
     fn remove_connection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.settings.connection(id).is_some_and(Connection::in_keychain) {
+            self.forget_token(id, cx);
+        }
         self.settings.connections.retain(|c| c.id != id);
         if self.settings.last_connection.as_deref() == Some(id) {
             self.settings.last_connection = None;

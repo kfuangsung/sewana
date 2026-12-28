@@ -13,6 +13,9 @@ pub enum ConnectionKind {
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        /// The token is in the system keychain, not in the settings file.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keychain: bool,
     },
     /// The app launches `sewana serve <target> -t stdio` itself.
     Launch {
@@ -41,7 +44,11 @@ pub struct Connection {
 impl Connection {
     pub fn http(name: impl Into<String>, url: impl Into<String>) -> Self {
         let url = url.into();
-        Connection { id: url.clone(), name: name.into(), kind: ConnectionKind::Http { url, token: None } }
+        Connection {
+            id: url.clone(),
+            name: name.into(),
+            kind: ConnectionKind::Http { url, token: None, keychain: false },
+        }
     }
 
     /// A local agent the app launches: `target` is `file.py:name` or `module:name`.
@@ -63,7 +70,7 @@ impl Connection {
 
     pub fn endpoint(&self) -> AgentEndpoint {
         match &self.kind {
-            ConnectionKind::Http { url, token } => {
+            ConnectionKind::Http { url, token, .. } => {
                 AgentEndpoint::Http(HttpEndpoint { url: url.clone(), token: token.clone() })
             }
             ConnectionKind::Launch { target, uv_project, python, cwd } => {
@@ -80,6 +87,17 @@ impl Connection {
                 AgentEndpoint::Stdio(cmd)
             }
         }
+    }
+
+    pub fn token(&self) -> Option<&str> {
+        match &self.kind {
+            ConnectionKind::Http { token, .. } => token.as_deref(),
+            ConnectionKind::Launch { .. } => None,
+        }
+    }
+
+    pub fn in_keychain(&self) -> bool {
+        matches!(self.kind, ConnectionKind::Http { keychain: true, .. })
     }
 
     pub fn describe(&self) -> String {

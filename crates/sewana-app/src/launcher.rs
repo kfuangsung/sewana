@@ -74,7 +74,7 @@ impl ConnectForm {
                 let token = Some(Self::value(&self.token, cx)).filter(|t| !t.is_empty());
                 let mut connection =
                     Connection::http(if name.is_empty() { url.clone() } else { name }, url.clone());
-                connection.kind = ConnectionKind::Http { url, token };
+                connection.kind = ConnectionKind::Http { url, token, keychain: false };
                 Ok(connection)
             }
             Mode::Launch => {

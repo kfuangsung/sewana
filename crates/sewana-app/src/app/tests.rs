@@ -8,8 +8,11 @@ use sewana_core::{Event, RunAgentInput};
 use sewana_store::Store;
 use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
 
-use super::{AgentClient, Workspace};
-use crate::{connections::Connection, settings::Settings};
+use super::{AgentClient, Parts, Workspace, tokens::TokenStore};
+use crate::{
+    connections::{Connection, ConnectionKind},
+    settings::Settings,
+};
 
 fn golden(framework: &str, scenario: &str) -> Vec<Event> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -39,14 +42,48 @@ fn test_settings() -> Settings {
 #[derive(Default)]
 struct FakeClient {
     runs: RefCell<Vec<(RunAgentInput, async_channel::Sender<RunUpdate>)>>,
+    /// Where each run went.
+    endpoints: RefCell<Vec<AgentEndpoint>>,
     /// Answers for successive `info` calls; when empty the client cannot ask.
     info: RefCell<std::collections::VecDeque<Result<Option<AgentInfo>, TransportError>>>,
 }
 
+/// Tokens by connection id; `broken` fails every call, as without a Secret Service.
+#[derive(Default)]
+struct FakeKeychain {
+    tokens: RefCell<std::collections::HashMap<String, String>>,
+    broken: bool,
+}
+
+impl FakeKeychain {
+    fn answer<T: 'static>(&self, value: T) -> gpui_kit::Task<anyhow::Result<T>> {
+        gpui_kit::Task::ready(if self.broken { Err(anyhow::anyhow!("no keychain")) } else { Ok(value) })
+    }
+}
+
+impl TokenStore for FakeKeychain {
+    fn read(&self, id: &str, _: &gpui_kit::App) -> gpui_kit::Task<anyhow::Result<Option<String>>> {
+        self.answer(self.tokens.borrow().get(id).cloned())
+    }
+
+    fn write(&self, id: &str, token: &str, _: &gpui_kit::App) -> gpui_kit::Task<anyhow::Result<()>> {
+        if !self.broken {
+            self.tokens.borrow_mut().insert(id.into(), token.into());
+        }
+        self.answer(())
+    }
+
+    fn delete(&self, id: &str, _: &gpui_kit::App) -> gpui_kit::Task<anyhow::Result<()>> {
+        self.tokens.borrow_mut().remove(id);
+        self.answer(())
+    }
+}
+
 impl AgentClient for FakeClient {
-    fn run(&self, _: &AgentEndpoint, input: RunAgentInput) -> RunHandle {
+    fn run(&self, endpoint: &AgentEndpoint, input: RunAgentInput) -> RunHandle {
         let (tx, rx) = async_channel::unbounded();
         let run_id = input.run_id.clone();
+        self.endpoints.borrow_mut().push(endpoint.clone());
         self.runs.borrow_mut().push((input, tx));
         RunHandle::detached(run_id, rx)
     }
@@ -68,7 +105,15 @@ fn workspace_with(
     cx: &mut gpui_kit::Context<Workspace>,
 ) -> Workspace {
     let store = Store::open_in_memory().expect("store");
-    Workspace::with_parts(test_settings(), Some(store), None, client, false, window, cx)
+    let parts = Parts {
+        settings: test_settings(),
+        store: Some(store),
+        store_error: None,
+        client,
+        tokens: Rc::new(FakeKeychain::default()),
+        persist_settings: false,
+    };
+    Workspace::with_parts(parts, window, cx)
 }
 
 fn workspace(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace>) -> Workspace {
@@ -272,6 +317,117 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
     ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
     cx.run_until_parked();
     assert_eq!(ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)), None);
+}
+
+const AGENT: &str = "http://127.0.0.1:9/";
+
+fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {
+    let kind = ConnectionKind::Http { url: AGENT.into(), token: token.map(str::to_string), keychain };
+    Connection { kind, ..Connection::http("Test agent", AGENT) }
+}
+
+/// A workspace whose only agent is `connection`, with `keychain` behind it.
+fn open_with_keychain(
+    connection: Connection,
+    keychain: Rc<FakeKeychain>,
+    client: Rc<FakeClient>,
+    cx: &mut TestAppContext,
+) -> gpui_kit::Entity<Workspace> {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let parts = Parts {
+                settings: Settings { connections: vec![connection], ..Settings::default() },
+                store: Some(Store::open_in_memory().expect("store")),
+                store_error: None,
+                client,
+                tokens: keychain,
+                persist_settings: false,
+            };
+            cx.new(|cx| Workspace::with_parts(parts, window, cx))
+        })
+    })
+    .expect("window")
+    .1
+}
+
+fn sent_token(client: &FakeClient) -> Option<String> {
+    match client.endpoints.borrow().last() {
+        Some(AgentEndpoint::Http(http)) => http.token.clone(),
+        other => panic!("no HTTP run: {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn a_token_in_the_keychain_is_there_for_the_first_message(cx: &mut TestAppContext) {
+    let (keychain, client) = (Rc::new(FakeKeychain::default()), Rc::new(FakeClient::default()));
+    keychain.tokens.borrow_mut().insert(AGENT.into(), "s3cret".into());
+    let ws = open_with_keychain(agent_with_token(None, true), keychain, client.clone(), cx);
+    // As `sewana open --send` does: before the keychain has answered.
+    ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
+    assert!(client.runs.borrow().is_empty());
+    cx.run_until_parked();
+    assert_eq!(client.runs.borrow().len(), 1);
+    assert_eq!(sent_token(&client).as_deref(), Some("s3cret"));
+}
+
+#[gpui_kit::test]
+fn a_missing_token_is_reported(cx: &mut TestAppContext) {
+    let (keychain, client) = (Rc::new(FakeKeychain::default()), Rc::new(FakeClient::default()));
+    let ws = open_with_keychain(agent_with_token(None, true), keychain, client, cx);
+    cx.run_until_parked();
+    let notice = ws.read_with(cx, |ws, _| ws.notice().map(str::to_string)).expect("notice");
+    assert!(notice.contains("no longer in the system keychain"), "{notice}");
+}
+
+#[gpui_kit::test]
+fn an_old_plain_token_moves_to_the_keychain(cx: &mut TestAppContext) {
+    for broken in [false, true] {
+        let keychain = Rc::new(FakeKeychain { broken, ..Default::default() });
+        let client = Rc::new(FakeClient::default());
+        let ws =
+            open_with_keychain(agent_with_token(Some("old"), false), keychain.clone(), client.clone(), cx);
+        cx.run_until_parked();
+        assert_eq!(keychain.tokens.borrow().contains_key(AGENT), !broken);
+        ws.update(cx, |ws, cx| {
+            // Without a keychain it stays where it was, and works either way.
+            assert_eq!(ws.settings.connections[0].in_keychain(), !broken);
+            assert_eq!(ws.notice(), None);
+            ws.send("hi".into(), cx);
+        });
+        assert_eq!(sent_token(&client).as_deref(), Some("old"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_new_token_goes_to_the_keychain_and_leaves_with_its_agent(cx: &mut TestAppContext) {
+    let (keychain, client) = (Rc::new(FakeKeychain::default()), Rc::new(FakeClient::default()));
+    let ws = open_with_keychain(agent_with_token(None, false), keychain.clone(), client, cx);
+    ws.update(cx, |ws, cx| {
+        ws.replace_connection(agent_with_token(Some("new"), false), cx);
+        assert!(ws.settings.unsaved_tokens.contains(AGENT), "kept out of the file meanwhile");
+    });
+    cx.run_until_parked();
+    assert_eq!(keychain.tokens.borrow().get(AGENT).map(String::as_str), Some("new"));
+    ws.update(cx, |ws, cx| {
+        assert!(ws.settings.connections[0].in_keychain() && ws.settings.unsaved_tokens.is_empty());
+        ws.remove_connection(AGENT, cx);
+    });
+    cx.run_until_parked();
+    assert!(keychain.tokens.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn without_a_keychain_a_new_token_is_saved_and_the_user_told(cx: &mut TestAppContext) {
+    let keychain = Rc::new(FakeKeychain { broken: true, ..Default::default() });
+    let ws = open_with_keychain(agent_with_token(None, false), keychain, Rc::new(FakeClient::default()), cx);
+    ws.update(cx, |ws, cx| ws.replace_connection(agent_with_token(Some("new"), false), cx));
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.settings.unsaved_tokens.is_empty() && !ws.settings.connections[0].in_keychain());
+        assert!(ws.notice().is_some_and(|n| n.contains("unencrypted")), "{:?}", ws.notice());
+    });
 }
 
 #[gpui_kit::test]
@@ -638,7 +794,15 @@ fn demo_frames() {
     let handle = cx
         .open_window(size(px(1280.), px(820.)), move |window, cx| {
             let store = store_cell.borrow_mut().take();
-            let ws = cx.new(|cx| Workspace::with_parts(settings.clone(), store, None, c, false, window, cx));
+            let parts = Parts {
+                settings: settings.clone(),
+                store,
+                store_error: None,
+                client: c,
+                tokens: Rc::new(FakeKeychain::default()),
+                persist_settings: false,
+            };
+            let ws = cx.new(|cx| Workspace::with_parts(parts, window, cx));
             *ws_slot.borrow_mut() = Some(ws.clone());
             cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
         })
@@ -719,4 +883,38 @@ fn demo_frames() {
     writeln!(list, "file '{last}'").expect("list");
     std::fs::write(frames_dir.join("frames.txt"), list).expect("frame list");
     eprintln!("wrote {n} frames to {}", frames_dir.display());
+}
+
+/// The real keychain, on whichever system this runs on. It adds an entry and removes it:
+/// `cargo test -p sewana-app keychain_round_trip -- --ignored`. On Linux, keep it away from
+/// your own keyring with scripts/test-linux-keychain.sh.
+#[test]
+#[ignore = "uses the system keychain; run on demand"]
+fn keychain_round_trip() {
+    use super::tokens::Keychain;
+
+    let result = Rc::new(RefCell::new(None));
+    let out = result.clone();
+    gpui_kit::platform::headless().run(move |cx| {
+        cx.spawn(async move |cx| {
+            let id = format!("http://sewana-test-{}/", std::process::id());
+            let outcome: anyhow::Result<()> = async {
+                anyhow::ensure!(cx.update(|cx| Keychain.read(&id, cx)).await?.is_none(), "not empty");
+                for token in ["first", "sécond"] {
+                    cx.update(|cx| Keychain.write(&id, token, cx)).await?;
+                    let back = cx.update(|cx| Keychain.read(&id, cx)).await?;
+                    anyhow::ensure!(back.as_deref() == Some(token), "read back {back:?}");
+                }
+                cx.update(|cx| Keychain.delete(&id, cx)).await?;
+                anyhow::ensure!(cx.update(|cx| Keychain.read(&id, cx)).await?.is_none(), "not deleted");
+                Ok(())
+            }
+            .await;
+            *out.borrow_mut() = Some(outcome);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+    let outcome = result.borrow_mut().take().expect("finished");
+    outcome.expect("keychain works");
 }

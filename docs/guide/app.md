@@ -5,6 +5,9 @@
 The sidebar lists your agents. **+** adds one:
 
 - **URL**: an agent already serving AG-UI over HTTP + SSE (optionally with a bearer token).
+  The token is kept in the system keychain. If there is none (a Linux desktop without a Secret
+  Service, such as GNOME Keyring or KWallet), it is saved in `settings.json`, which only your
+  user can read, and the app says so.
 - **Launch locally**: `file.py:name` or `module:name`, optionally a uv project folder. The
   app runs `sewana serve … -t stdio` (with `uv run --project` when a project is set),
   keeps it running between messages, and stops it on quit.
