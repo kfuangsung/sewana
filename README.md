@@ -51,7 +51,7 @@ offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gi
 ## Quick start
 
 **1. Get the app** from [Releases](https://github.com/kfuangsung/sewana/releases): an AppImage
-or tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), or a zip for Windows.
+or tarball for Linux, or a zip for Windows.
 
 **2. Install the Python bridge** next to your agent (Python 3.11 or newer):
 
@@ -108,8 +108,8 @@ Python 3.11 to 3.13.
 
 Please read this before using Sewana with anything important.
 
-- **Early software.** This is version 0.1: expect bugs and breaking changes. The macOS and
-  Windows builds pass automated tests but have had little hands-on use.
+- **Early software.** Expect bugs and breaking changes. The
+  Windows build passes automated tests but has had little hands-on use. There is no macOS build.
 - **Agents can take real actions.** An agent the app launches runs with your user account's
   permissions, so only run agents and tools you trust.
 - **Approvals are not a sandbox.** Sewana asks only when the agent is written to ask. Every
@@ -126,7 +126,7 @@ Please read this before using Sewana with anything important.
 - **Going beyond your own machine.** `sewana serve` listens only on your computer by default.
   Before exposing it to a network, set a token (`--token` or `SEWANA_TOKEN`) and put HTTPS in
   front of it.
-- **Unsigned builds.** macOS and Windows warn on first launch. Download only from this
+- **Unsigned builds.** Windows warns on first launch. Download only from this
   repository's [Releases](https://github.com/kfuangsung/sewana/releases) page, or build it
   yourself.
 

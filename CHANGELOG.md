@@ -36,13 +36,15 @@ Run agents in the cloud and use them from your desktop, plus a built-in demo.
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
+- There are no macOS builds any more, and macOS is no longer tested. 0.1.0 is the last version
+  with one.
 - Quiet runs stay connected: the server sends a keep-alive every 15 seconds, so proxies and
   the app's own 5-minute limit no longer cut off an agent that is thinking.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
   The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
   for other AG-UI clients, hanging up still cancels the run.
-- Bearer tokens move from `settings.json` to the system keychain (macOS Keychain, Windows
-  Credential Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
+- Bearer tokens move from `settings.json` to the system keychain (Windows Credential
+  Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
   a keychain they stay in the file, which only your user can now read.
 - A deployment guide and example: a container for any host, Docker Compose with HTTPS, and
   LangGraph memory in Postgres.
