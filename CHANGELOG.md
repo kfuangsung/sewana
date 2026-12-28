@@ -7,6 +7,8 @@ version numbers.
 
 - `sewana[crewai]` now holds pydantic below 2.13. Newer versions crash every CrewAI flow,
   so a fresh install of 0.1.0 could not complete a run.
+- `GET /health` no longer needs the bearer token, so hosting platforms can probe it, and
+  it no longer names the agent.
 
 ## 0.1.0 (2026-12-09)
 

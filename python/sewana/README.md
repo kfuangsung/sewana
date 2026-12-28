@@ -34,4 +34,4 @@ every framework. Both extras need Python 3.11–3.13 (their integrations do not 
 
 Routes: `POST /` (run, `text/event-stream`), `GET /` (what this endpoint is; a page in a
 browser), `GET /health`, `GET /info`. `--token` (or
-`SEWANA_TOKEN`) requires `Authorization: Bearer <token>`.
+`SEWANA_TOKEN`) requires `Authorization: Bearer <token>` on every route but `/health`.

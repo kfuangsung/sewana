@@ -4,7 +4,7 @@ Routes (``path`` defaults to ``/``):
 
 * ``POST {path}``        body ``RunAgentInput``, response ``text/event-stream``
 * ``GET  {path}``        what this endpoint is (HTML for browsers, JSON otherwise)
-* ``GET  {path}/health`` liveness probe
+* ``GET  {path}/health`` liveness probe; never needs the token
 * ``GET  {path}/info``   agent name, framework and protocol version
 """
 
@@ -37,9 +37,10 @@ def _auth_dependency(token: str | None):
 def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None = None) -> APIRouter:
     """Routes at ``path`` (the run endpoint), ``{path}/health`` and ``{path}/info``."""
     base = "/" + path.strip("/") if path.strip("/") else ""
-    router = APIRouter(dependencies=[Depends(_auth_dependency(token))])
+    router = APIRouter()
+    auth = [Depends(_auth_dependency(token))]
 
-    @router.post(base or "/")
+    @router.post(base or "/", dependencies=auth)
     async def run(run_input: RunAgentInput, request: Request) -> StreamingResponse:
         async def frames():
             async for event in guarded_run(adapter, run_input):
@@ -53,7 +54,7 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @router.get(base or "/", response_model=None)
+    @router.get(base or "/", response_model=None, dependencies=auth)
     async def about(request: Request) -> dict[str, Any] | HTMLResponse:
         # A browser opening the URL would otherwise get a bare 405 from the POST route.
         info = agent_info(adapter)
@@ -67,10 +68,11 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
         return HTMLResponse(_about_page(info, str(request.url), base))
 
     @router.get(f"{base}/health")
-    async def health() -> dict[str, Any]:
-        return {"status": "ok", "agent": {"name": adapter.name}}
+    async def health() -> dict[str, str]:
+        # Hosting platforms probe this without credentials, so it says nothing else.
+        return {"status": "ok"}
 
-    @router.get(f"{base}/info")
+    @router.get(f"{base}/info", dependencies=auth)
     async def info() -> dict[str, str]:
         return agent_info(adapter)
 

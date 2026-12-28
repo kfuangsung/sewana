@@ -94,6 +94,15 @@ async def test_http_bearer_token_and_path(chat_adapter):
         assert ok.status_code == 200 and sse_events(ok.text)[-1]["type"] == "RUN_FINISHED"
 
 
+async def test_http_only_health_is_public(chat_adapter):
+    app = create_app(chat_adapter, path="/agent", token="s3cret")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        health = await c.get("/agent/health")
+        assert health.status_code == 200 and health.json() == {"status": "ok"}
+        for path in ("/agent", "/agent/info"):
+            assert (await c.get(path)).status_code == 401
+
+
 async def test_http_rejects_invalid_input(chat_adapter):
     app = create_app(chat_adapter)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
