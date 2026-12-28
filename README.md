@@ -100,7 +100,7 @@ Python 3.11 to 3.13.
 
 Please read this before using Sewana with anything important.
 
-- **Early software.** This is version 0.1: expect bugs and breaking changes. The
+- **Early software.** Expect bugs and breaking changes. The
   Windows build passes automated tests but has had little hands-on use. There is no macOS build.
 - **Agents can take real actions.** An agent the app launches runs with your user account's
   permissions, so only run agents and tools you trust.
