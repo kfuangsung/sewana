@@ -30,6 +30,8 @@ pub enum ConnectionKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
     },
+    /// The scripted agent built into the app.
+    Demo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,10 @@ impl Connection {
         }
     }
 
+    pub fn demo() -> Self {
+        Connection { id: "demo".into(), name: "Demo agent".into(), kind: ConnectionKind::Demo }
+    }
+
     /// A local agent the app launches: `target` is `file.py:name` or `module:name`.
     pub fn launch(target: String, uv_project: Option<PathBuf>, name: Option<String>) -> Self {
         let id = match &uv_project {
@@ -68,8 +74,10 @@ impl Connection {
         Connection { id, name, kind: ConnectionKind::Launch { target, uv_project, python: None, cwd: None } }
     }
 
-    pub fn endpoint(&self) -> AgentEndpoint {
-        match &self.kind {
+    /// Where to reach the agent; `None` for the demo, which runs inside the app.
+    pub fn endpoint(&self) -> Option<AgentEndpoint> {
+        Some(match &self.kind {
+            ConnectionKind::Demo => return None,
             ConnectionKind::Http { url, token, .. } => {
                 AgentEndpoint::Http(HttpEndpoint { url: url.clone(), token: token.clone() })
             }
@@ -86,13 +94,13 @@ impl Connection {
                 }
                 AgentEndpoint::Stdio(cmd)
             }
-        }
+        })
     }
 
     pub fn token(&self) -> Option<&str> {
         match &self.kind {
             ConnectionKind::Http { token, .. } => token.as_deref(),
-            ConnectionKind::Launch { .. } => None,
+            ConnectionKind::Launch { .. } | ConnectionKind::Demo => None,
         }
     }
 
@@ -104,6 +112,7 @@ impl Connection {
         match &self.kind {
             ConnectionKind::Http { url, .. } => url.clone(),
             ConnectionKind::Launch { target, .. } => format!("launch {target}"),
+            ConnectionKind::Demo => "scripted, no AI model".into(),
         }
     }
 }
@@ -149,7 +158,7 @@ mod tests {
         assert_eq!(project.as_deref(), Some(example.as_path()));
         let connection = Connection::launch(target, project, None);
         assert_eq!(connection.name, "chat");
-        let AgentEndpoint::Stdio(cmd) = connection.endpoint() else { panic!("stdio") };
+        let Some(AgentEndpoint::Stdio(cmd)) = connection.endpoint() else { panic!("stdio") };
         assert!(cmd.display().starts_with(&format!("uv run --project {}", example.display())));
 
         // Modules pass through; a missing file is an error that names it.
@@ -179,7 +188,7 @@ mod tests {
         assert_eq!(json["uv_project"], "/work/agent");
         let back: Connection = serde_json::from_value(json).expect("round trip");
         assert_eq!(back, c);
-        let AgentEndpoint::Stdio(cmd) = back.endpoint() else { panic!("stdio") };
+        let Some(AgentEndpoint::Stdio(cmd)) = back.endpoint() else { panic!("stdio") };
         assert_eq!(cmd.display(), "uv run --project /work/agent sewana serve agent.py:graph -t stdio");
     }
 }

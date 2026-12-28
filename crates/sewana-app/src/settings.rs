@@ -71,7 +71,8 @@ pub enum ThemeChoice {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            connections: vec![Connection::http("Local agent", "http://127.0.0.1:8000/")],
+            // A first start opens on the demo: nothing else is sure to answer.
+            connections: vec![Connection::demo(), Connection::http("Local agent", "http://127.0.0.1:8000/")],
             last_connection: None,
             theme: ThemeChoice::System,
             show_side_panels: true,

@@ -321,6 +321,136 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
 
 const AGENT: &str = "http://127.0.0.1:9/";
 
+/// Let the demo agent's pauses pass.
+fn play_demo(cx: &mut TestAppContext, ws: &gpui_kit::Entity<Workspace>) {
+    for _ in 0..2_000 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        if !ws.read_with(cx, |ws, _| ws.is_running()) {
+            return;
+        }
+    }
+    panic!("the demo run never ended");
+}
+
+#[gpui_kit::test]
+fn a_first_start_opens_on_a_demo_that_needs_no_server(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let parts = Parts {
+        settings: Settings::default(),
+        store: Some(Store::open_in_memory().expect("store")),
+        store_error: None,
+        client: client.clone(),
+        tokens: Rc::new(FakeKeychain::default()),
+        persist_settings: false,
+    };
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| Workspace::with_parts(parts, window, cx))
+            })
+        })
+        .expect("window");
+    let click = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+        cx.run_until_parked();
+    };
+
+    // One click asks for a deletion, which waits for approval.
+    click(cx, ("suggestion", 1usize).into());
+    assert!(ws.read_with(cx, |ws, _| ws.is_running()));
+    play_demo(cx, &ws);
+    let call = ws.read_with(cx, |ws, cx| {
+        let thread = &ws.model().read(cx).thread;
+        assert_eq!(thread.pending_interrupts().len(), 1);
+        assert!(thread.state["files"]["/report.md"].is_object());
+        thread.tool_calls[0].id.clone()
+    });
+    click(cx, gpui_kit::SharedString::from(format!("approve-{call}")).into());
+    play_demo(cx, &ws);
+    ws.read_with(cx, |ws, cx| {
+        let thread = &ws.model().read(cx).thread;
+        assert!(thread.pending_interrupts().is_empty());
+        assert!(thread.state["files"]["/report.md"].is_null(), "deleted once approved");
+        assert!(thread.issues.is_empty(), "{:?}", thread.issues);
+    });
+
+    // Stop works mid-run, as with a real agent.
+    ws.update(cx, |ws, cx| ws.send(crate::demo::SUGGESTIONS[0].into(), cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(ws.read_with(cx, |ws, _| ws.is_running()));
+    click(cx, "stop".into());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!ws.read_with(cx, |ws, _| ws.is_running()));
+    assert!(client.runs.borrow().is_empty(), "nothing left the app");
+}
+
+/// `cargo test -p sewana-app demo_screenshots -- --ignored`, written to target/screenshots/.
+#[test]
+#[ignore = "renders with the GPU; run on demand"]
+fn demo_screenshots() {
+    use gpui_kit::{HeadlessAppContext, px, size};
+
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    std::fs::create_dir_all(&out).expect("screenshot dir");
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_kit::platform::current_platform(true).text_system(),
+        std::sync::Arc::new(gpui_kit::assets::Assets),
+        gpui_kit::platform::current_headless_renderer,
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let slot = Rc::new(RefCell::new(None));
+    let ws_slot = slot.clone();
+    let handle = cx
+        .open_window(size(px(1280.), px(820.)), move |window, cx| {
+            let parts = Parts {
+                settings: Settings::default(),
+                store: Some(Store::open_in_memory().expect("store")),
+                store_error: None,
+                client: Rc::new(FakeClient::default()),
+                tokens: Rc::new(FakeKeychain::default()),
+                persist_settings: false,
+            };
+            let ws = cx.new(|cx| Workspace::with_parts(parts, window, cx));
+            *ws_slot.borrow_mut() = Some(ws.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
+        })
+        .expect("headless window");
+    let ws = slot.borrow_mut().take().expect("workspace");
+    cx.run_until_parked();
+    let shot = |cx: &mut HeadlessAppContext, name: &str| {
+        cx.capture_screenshot(handle.into()).expect("screenshot").save(out.join(name)).expect("save png");
+    };
+    shot(&mut cx, "demo_welcome.png");
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.send(crate::demo::SUGGESTIONS[0].into(), cx)));
+    for _ in 0..2_000 {
+        cx.advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        if !cx.update(|cx| ws.read(cx).is_running()) {
+            break;
+        }
+    }
+    shot(&mut cx, "demo_research.png");
+    let _ = cx.update_window(handle.into(), |_, window, cx| {
+        ws.update(cx, |ws, cx| ws.open_connect_form(window, cx));
+    });
+    cx.run_until_parked();
+    shot(&mut cx, "demo_form.png");
+}
+
 fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {
     let kind = ConnectionKind::Http { url: AGENT.into(), token: token.map(str::to_string), keychain };
     Connection { kind, ..Connection::http("Test agent", AGENT) }

@@ -18,8 +18,10 @@ version numbers.
   a keychain they stay in the file, which only your user can now read.
 - A deployment guide and example: a container for any host, Docker Compose with HTTPS, and
   LangGraph memory in Postgres.
-- `sewana serve` stops within a few seconds when asked to, even with a run in progress, and lets the agent
-  clean up.
+- `sewana serve` stops within a few seconds when asked to, even with a run in progress, and
+  lets the agent clean up.
+- A built-in demo agent: try plans, subagents, files and approvals with no Python, server or
+  API key. New installs open on it; `sewana open --demo` and **Add an agent** also have it.
 
 ## 0.1.1 (2026-12-28)
 

@@ -69,8 +69,12 @@ Or from a terminal: `sewana serve my_agent.py:graph`.
 
 ### No agent or API key yet?
 
-The [examples](examples) come with scripted models, so they are free to run. With
-[uv](https://docs.astral.sh/uv/) installed:
+From version 0.2, the app opens on a built-in **demo agent**: scripted answers that show plans,
+subagents, files and approvals, with no Python, server or API key. If you already have other
+agents set up, run `sewana open --demo`.
+
+To try a served agent, the [examples](examples) come with scripted models, so they are free to
+run. With [uv](https://docs.astral.sh/uv/) installed:
 
 ```sh
 git clone https://github.com/kfuangsung/sewana

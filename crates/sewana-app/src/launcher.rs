@@ -7,7 +7,7 @@ use gpui_kit::{
     AppContext, ClickEvent, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, Styled, Window,
     component::{
-        ActiveTheme, Selectable, Sizable, StyledExt,
+        ActiveTheme, IconName, Selectable, Sizable, StyledExt,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputState},
@@ -26,6 +26,8 @@ pub enum Mode {
 
 pub enum ConnectFormEvent {
     Save(Connection),
+    /// Use the built-in demo agent instead.
+    Demo,
     Cancel,
 }
 
@@ -158,8 +160,18 @@ impl Render for ConnectForm {
             .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
             .child(
                 h_flex()
-                    .justify_end()
                     .gap_2()
+                    .child(
+                        Button::new("connect-demo")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Play)
+                            .label("Try the demo agent")
+                            .on_click(
+                                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectFormEvent::Demo)),
+                            ),
+                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new("connect-cancel").small().ghost().label("Cancel").on_click(
                             cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ConnectFormEvent::Cancel)),

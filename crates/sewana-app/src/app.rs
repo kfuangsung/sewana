@@ -29,7 +29,7 @@ use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport
 use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
 use crate::{
-    connections::Connection,
+    connections::{Connection, ConnectionKind},
     launcher::{ConnectForm, ConnectFormEvent},
     settings::{SavedWindow, Settings, ThemeChoice, data_dir},
     tail::now_ms,
@@ -245,7 +245,13 @@ impl Workspace {
             None => "No agent selected".into(),
         };
         let connected = self.connection.is_some();
+        let demo = self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
         self.chat.update(cx, |chat, cx| {
+            if demo {
+                chat.set_welcome(crate::demo::WELCOME, crate::demo::SUGGESTIONS, cx);
+            } else {
+                chat.set_welcome(sewana_ui::DEFAULT_WELCOME, [""; 0], cx);
+            }
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
         });
@@ -270,7 +276,7 @@ impl Workspace {
         if !matches!(connection.kind, crate::connections::ConnectionKind::Http { .. }) {
             return;
         }
-        let Some(rx) = self.client.info(&connection.endpoint()) else { return };
+        let Some(rx) = connection.endpoint().and_then(|endpoint| self.client.info(&endpoint)) else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let Ok(reply) = rx.recv().await else { return };
             let _ = this.update(cx, |ws, cx| {
@@ -463,7 +469,10 @@ impl Workspace {
     ) {
         self.notice = None;
         self.notice_is_reachability = false;
-        let handle = Rc::new(self.client.run(&connection.endpoint(), input));
+        let handle = Rc::new(match connection.endpoint() {
+            Some(endpoint) => self.client.run(&endpoint, input),
+            None => crate::demo::run(input, cx),
+        });
         let updates = handle.updates.clone();
         let run_id = handle.run_id.clone();
         let task_thread = thread_id.clone();
@@ -563,6 +572,10 @@ impl Workspace {
                 this.replace_connection(connection.clone(), cx);
                 this.connect_form = None;
                 this.select_connection(Some(connection), cx);
+            }
+            ConnectFormEvent::Demo => {
+                this.connect_form = None;
+                this.add_connection(Connection::demo(), cx);
             }
             ConnectFormEvent::Cancel => {
                 this.connect_form = None;
@@ -686,6 +699,7 @@ impl Workspace {
                         let icon = match c.kind {
                             crate::connections::ConnectionKind::Http { .. } => IconName::Globe,
                             crate::connections::ConnectionKind::Launch { .. } => IconName::SquareTerminal,
+                            crate::connections::ConnectionKind::Demo => IconName::Play,
                         };
                         item(SharedString::from(format!("agent-{}", c.id)), is_selected)
                             .child(icon)
@@ -889,7 +903,7 @@ fn new_id(prefix: &str) -> String {
 
 /// `sewana open` options.
 #[derive(Debug, Default, Clone, clap::Args)]
-#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch"]))]
+#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch", "demo"]))]
 pub struct OpenArgs {
     /// Connect to the agent at this URL (added to your agents if new).
     #[arg(long)]
@@ -898,6 +912,9 @@ pub struct OpenArgs {
     /// separate `sewana serve` is needed. It stops when the app quits.
     #[arg(long, value_name = "FILE.py:NAME|MODULE:NAME")]
     pub launch: Option<String>,
+    /// Open on the built-in demo agent: scripted, no server or API key needed.
+    #[arg(long)]
+    pub demo: bool,
     /// The agent's uv project (default: the nearest folder above the file with a pyproject.toml).
     #[arg(long, requires = "launch")]
     pub project: Option<std::path::PathBuf>,
@@ -946,6 +963,9 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
                 }
                 if let Some(connection) = &launch {
                     workspace.add_connection(connection.clone(), cx);
+                }
+                if args.demo {
+                    workspace.add_connection(Connection::demo(), cx);
                 }
                 if let Some(text) = &args.send {
                     workspace.send(text.clone(), cx);
