@@ -6,7 +6,7 @@ use gpui_kit::{AppContext, TestAppContext, WindowOptions, test::TestWindowExt};
 use serde_json::json;
 use sewana_core::{Event, RunAgentInput};
 use sewana_store::{Attachment, Store, UserInput};
-use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, TransportError};
+use sewana_transport::{AgentEndpoint, AgentInfo, Branding, RunHandle, RunUpdate, TransportError};
 use sewana_ui::ChatView;
 
 use super::{AgentClient, Parts, Workspace, tokens::TokenStore};
@@ -317,6 +317,7 @@ fn an_unreachable_agent_is_reported_before_sending_and_cleared_when_it_answers(c
         framework: "langgraph".into(),
         protocol_version: "1.0".into(),
         sewana: "0.1.0".into(),
+        ..AgentInfo::default()
     };
     client.info.borrow_mut().push_back(Ok(Some(info)));
     ws.update(cx, |ws, cx| ws.send("hi".into(), cx));
@@ -728,7 +729,7 @@ fn the_second_side_answers_for_itself_and_ends_cleanly(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
     use crate::{appearance, settings::ThemeChoice};
-    use gpui_kit::component::{ActiveTheme, Colorize, color_picker::ColorPickerEvent};
+    use gpui_kit::component::{ActiveTheme, Colorize, ThemeMode, color_picker::ColorPickerEvent};
 
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -763,6 +764,7 @@ fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
     click(cx, "mode-Dark");
     click(cx, "text-Large");
     let (background, primary, size) = look(cx);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx)).expect("frame");
     ws.read_with(cx, |ws, cx| {
         let shown = ws.appearance.as_ref().expect("panel").accent.read(cx).value();
         assert_eq!(shown, Some(cx.theme().primary), "the picker shows the theme's own colour");
@@ -787,12 +789,13 @@ fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
     let saved: Settings = serde_json::from_str(&saved).expect("settings");
     assert_eq!((saved.theme, saved.theme_name.as_deref()), (ThemeChoice::Light, Some("Ocean")));
     let now = look(cx);
-    cx.update_window(window, |_, window, cx| {
-        appearance::apply(&Settings { theme: ThemeChoice::Light, ..Settings::default() }, window, cx);
+    cx.update(|cx| {
+        let plain = Settings { theme: ThemeChoice::Light, ..Settings::default() };
+        appearance::apply(&plain, None, ThemeMode::Light, cx);
         assert_eq!(cx.theme().font_size, gpui_kit::px(16.), "nothing is left of the last theme");
-        appearance::apply(&saved, window, cx);
-    })
-    .expect("apply");
+        let accent = saved.accent_for(None).and_then(|a| gpui_kit::component::try_parse_color(&a).ok());
+        appearance::apply(&saved, accent, ThemeMode::Light, cx);
+    });
     assert_eq!(look(cx), now);
 
     // Reading the theme files again (one changed) does not lose the user's choices.
@@ -810,6 +813,149 @@ fn themes_accent_and_text_size_apply_at_once_and_stay(cx: &mut TestAppContext) {
         assert!(ws.appearance.is_none());
         let clean = (&ws.settings.theme_name, &ws.settings.accent, ws.settings.font_size);
         assert_eq!(clean, (&None, &None, None));
+    });
+}
+
+fn orders_look() -> Branding {
+    Branding {
+        logo: Some(crate::branding::tests::sent_logo(300, 300)),
+        accent: Some("#0F766E".into()),
+        welcome: Some("Ask me about orders".into()),
+    }
+}
+
+#[test]
+fn whose_colour_wins() {
+    let id = Some("orders");
+    let mut settings = Settings::default();
+    settings.agent_looks.insert("orders".into(), orders_look());
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#0F766E"));
+    assert_eq!(settings.accent_for(Some("other")), None);
+    // The user's own theme or accent wins over the agent's.
+    settings.theme_name = Some("Ocean".into());
+    assert_eq!(settings.accent_for(id), None);
+    settings.accent = Some("#112233".into());
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#112233"));
+    // What the user set for this very agent wins over both; "none" does not hide the user's own.
+    let own = |accent: &str| Branding { accent: Some(accent.into()), ..Branding::default() };
+    settings.own_looks.insert("orders".into(), own("#445566"));
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#445566"));
+    settings.own_looks.insert("orders".into(), own(""));
+    assert_eq!(settings.accent_for(id).as_deref(), Some("#112233"));
+    (settings.accent, settings.theme_name) = (None, None);
+    assert_eq!(settings.accent_for(id), None);
+    assert!(settings.look("orders").logo.is_some(), "the rest stays the agent's");
+}
+
+#[gpui_kit::test]
+fn an_agent_brings_its_look_and_the_user_can_change_it(cx: &mut TestAppContext) {
+    use crate::look_form::Source;
+    use gpui_kit::component::{ActiveTheme, Colorize};
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let client = Rc::new(FakeClient::default());
+    let info = AgentInfo { name: "orders".into(), branding: orders_look(), ..AgentInfo::default() };
+    client.info.borrow_mut().push_back(Ok(Some(info)));
+    let c = client.clone();
+    let (window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| {
+        ws.read_with(cx, |ws, cx| {
+            let chat = ws.chat().read(cx);
+            (chat.logo().is_some(), cx.theme().primary.to_hex().to_uppercase(), chat.welcome().to_string())
+        })
+    };
+    let theirs = (true, "#0F766E".to_string(), "Ask me about orders".to_string());
+    assert_eq!(shown(cx), theirs);
+
+    // Another agent does not inherit it, and it is back at once, before the agent answers again.
+    let demo = Connection::demo();
+    ws.update(cx, |ws, cx| ws.select_connection(Some(demo.clone()), cx));
+    let (logo, primary, _) = shown(cx);
+    assert!(!logo && primary != theirs.1, "{primary}");
+    ws.update(cx, |ws, cx| ws.connect_url(AGENT, cx));
+    assert_eq!(shown(cx), theirs);
+
+    // The form: no logo, my own text, and the agent's colour.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        point_at(&format!("look-agent-{AGENT}"), window, cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("look-agent-{AGENT}")), cx);
+    })
+    .expect("open");
+    cx.run_until_parked();
+    for id in ["logo-Nothing", "welcome-Own"] {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .expect("click");
+    }
+    cx.update_window(window, |_, window, cx| {
+        let form = ws.read(cx).look_form.as_ref().expect("form").0.clone();
+        assert_eq!(form.read(cx).accent_from, Source::Agent);
+        let input = form.read(cx).welcome.clone();
+        assert_eq!(input.read(cx).value(), "Ask me about orders", "starts from the agent's text");
+        input.update(cx, |input, cx| input.set_value("Bestellungen?", window, cx));
+        window.render_frame(cx);
+        window.click("look-save", cx);
+    })
+    .expect("save");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, "#0F766E".into(), "Bestellungen?".into()));
+    ws.read_with(cx, |ws, _| {
+        assert!(ws.look_form.is_none());
+        let json = serde_json::to_string(&ws.settings).expect("json");
+        assert_eq!(serde_json::from_str::<Settings>(&json).expect("settings"), ws.settings);
+    });
+
+    // Removing the agent forgets all of it.
+    ws.update(cx, |ws, cx| ws.remove_connection(AGENT, cx));
+    ws.read_with(cx, |ws, _| assert!(ws.settings.agent_looks.is_empty() && ws.settings.own_looks.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_launched_agent_introduces_itself_on_its_first_run(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::appearance::init(cx);
+    });
+    let client = Rc::new(FakeClient::default());
+    let c = client.clone();
+    let (_window, ws) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| workspace_with(c, window, cx))
+            })
+        })
+        .expect("window");
+    let launched = Connection::launch("agent.py:graph".into(), None, Some("Orders".into()));
+    ws.update(cx, |ws, cx| {
+        ws.add_connection(launched.clone(), cx);
+        ws.send("hi".into(), cx);
+    });
+    cx.run_until_parked();
+    let info = AgentInfo { framework: "langgraph".into(), branding: orders_look(), ..AgentInfo::default() };
+    client.runs.borrow()[0].1.try_send(RunUpdate::Ready(Box::new(info))).expect("sent");
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, cx| {
+        assert_eq!(ws.agent_info[&launched.id].framework, "langgraph");
+        assert!(ws.chat().read(cx).logo().is_some());
+        // The picture is kept once, not in the history of every chat.
+        let id = ws.current_thread_id().expect("chat");
+        let log = ws.with_store(|store| store.log(id)).expect("history").expect("log");
+        assert_eq!(log.len(), 1, "only the message");
     });
 }
 
@@ -1141,7 +1287,7 @@ fn demo_screenshots() {
             ws.update(cx, |ws, cx| {
                 ws.end_comparison(cx);
                 set(&mut ws.settings);
-                ws.change_appearance(window, cx);
+                ws.show_looks(cx);
                 if ws.appearance.is_none() {
                     ws.toggle_appearance(window, cx);
                 }
@@ -1161,6 +1307,30 @@ fn demo_screenshots() {
         s.accent = Some("#0F766E".into());
         s.font_size = Some(20.);
     });
+    // An agent with its own look, then the form to change it.
+    let branded = |cx: &mut HeadlessAppContext, name: &str, form: bool| {
+        let _ = cx.update_window(handle.into(), |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.appearance = None;
+                (ws.settings.theme_name, ws.settings.accent, ws.settings.font_size) = (None, None, None);
+                let agent = ws.settings.connections.iter().find(|c| c.id != "demo").cloned().expect("agent");
+                ws.settings.agent_looks.insert(agent.id.clone(), crate::branding::checked(orders_look()));
+                ws.select_connection(Some(agent.clone()), cx);
+                ws.show_looks(cx);
+                if form {
+                    ws.open_look_form(&agent.id, window, cx);
+                    ws.look_form.as_ref().expect("form").0.clone().update(cx, |form, _| {
+                        form.accent_from = crate::look_form::Source::Own;
+                        form.welcome_from = crate::look_form::Source::Own;
+                    });
+                }
+            });
+        });
+        cx.run_until_parked();
+        shot(cx, name);
+    };
+    branded(&mut cx, "branded.png", false);
+    branded(&mut cx, "branded_form.png", true);
 }
 
 fn agent_with_token(token: Option<&str>, keychain: bool) -> Connection {
@@ -1364,8 +1534,14 @@ fn screenshots() {
             .open_window(size(px(1280.), px(820.)), move |window, cx| {
                 let ws = cx.new(|cx| workspace_with(c, window, cx));
                 if dark {
+                    use gpui_kit::component::ThemeMode;
                     let theme = crate::settings::ThemeChoice::Dark;
-                    crate::appearance::apply(&Settings { theme, ..Settings::default() }, window, cx);
+                    crate::appearance::apply(
+                        &Settings { theme, ..Settings::default() },
+                        None,
+                        ThemeMode::Light,
+                        cx,
+                    );
                 }
                 *ws_slot.borrow_mut() = Some(ws.clone());
                 cx.new(|cx| gpui_kit::base::Root::new(ws, window, cx))
@@ -1623,6 +1799,7 @@ fn demo_frames() {
         framework: "langgraph".into(),
         protocol_version: "1.0".into(),
         sewana: "0.1.0".into(),
+        ..AgentInfo::default()
     })));
 
     let mut cx = HeadlessAppContext::with_platform(

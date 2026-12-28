@@ -126,6 +126,7 @@ fn run_once(
             }
             RunUpdate::Warning(w) => eprintln!("warning: {w}"),
             RunUpdate::Failed(e) => bail!("{e}"),
+            RunUpdate::Ready(_) => {}
             RunUpdate::Done => break,
         }
     }

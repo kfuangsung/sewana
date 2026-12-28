@@ -10,7 +10,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Global, Hsla, Rgba, SharedString, Window,
+    App, Global, Hsla, Rgba, SharedString,
     component::{
         Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet, try_parse_background, try_parse_color,
     },
@@ -266,13 +266,10 @@ pub fn chosen(settings: &Settings, cx: &App) -> Palette {
     named.unwrap_or(&palettes[0]).clone()
 }
 
-pub fn accent(settings: &Settings) -> Option<Hsla> {
-    settings.accent.as_deref().and_then(|accent| try_parse_color(accent).ok())
-}
-
-pub fn apply(settings: &Settings, window: &mut Window, cx: &mut App) {
+/// Show the theme in the settings with `accent`. `system` is the desktop's mode.
+pub fn apply(settings: &Settings, accent: Option<Hsla>, system: ThemeMode, cx: &mut App) {
     let mode = match settings.theme {
-        ThemeChoice::System => window.appearance().into(),
+        ThemeChoice::System => system,
         ThemeChoice::Light => ThemeMode::Light,
         ThemeChoice::Dark => ThemeMode::Dark,
     };
@@ -282,8 +279,8 @@ pub fn apply(settings: &Settings, window: &mut Window, cx: &mut App) {
         theme.light_theme = palette.light.clone();
         theme.dark_theme = palette.dark.clone();
     });
-    Theme::change(mode, Some(window), cx);
-    Theme::update(cx, |theme| palette.resolve(mode, accent(settings), settings.font_size, theme));
+    Theme::change(mode, None, cx);
+    Theme::update(cx, |theme| palette.resolve(mode, accent, settings.font_size, theme));
 }
 
 fn set_accent(theme: &mut Theme, accent: Hsla) {

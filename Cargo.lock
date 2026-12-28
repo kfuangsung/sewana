@@ -6930,6 +6930,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "clap",
  "gpui-kit",
  "image",

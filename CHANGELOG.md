@@ -19,6 +19,12 @@ version numbers.
   text size, from the palette button at the bottom left.
 - Your own themes: a JSON file in the `themes` folder, shown as you edit it, with warnings for
   text that is hard to read.
+- Agents can bring a logo, an accent colour and a welcome text:
+  `serve(agent, logo="logo.png", accent="#0F766E", welcome="Ask me about orders")`, or
+  `--logo`, `--accent` and `--welcome`. You can change them in the app for each agent, and your
+  own theme or accent colour wins.
+- Agents launched by the app now show their framework in the header, like agents behind a URL.
+- `sewana-transport`: a run by a launched agent starts with the new `RunUpdate::Ready`.
 
 ## 0.2.0 (2026-12-28)
 

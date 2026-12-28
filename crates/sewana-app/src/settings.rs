@@ -3,9 +3,13 @@
 //! `settings.json` lives in the platform config dir; threads live in `threads.sqlite3` in
 //! the data dir. `SEWANA_HOME` overrides both (tests, portable installs).
 
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
+use sewana_transport::Branding;
 
 use crate::connections::{Connection, ConnectionKind};
 
@@ -22,6 +26,10 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Text size in pixels; `None` leaves it to the theme.
     pub font_size: Option<f32>,
+    /// How agents asked to look, by connection id: known before they answer.
+    pub agent_looks: BTreeMap<String, Branding>,
+    /// What the user chose instead. An empty text means "none", not even the agent's.
+    pub own_looks: BTreeMap<String, Branding>,
     /// Show the state, plan, files and timeline panels when the agent provides them.
     pub show_side_panels: bool,
     /// The window's size and state when the app last quit.
@@ -84,6 +92,8 @@ impl Default for Settings {
             theme_name: None,
             accent: None,
             font_size: None,
+            agent_looks: BTreeMap::new(),
+            own_looks: BTreeMap::new(),
             show_side_panels: true,
             window: None,
             unsaved_tokens: HashSet::new(),
@@ -118,6 +128,36 @@ fn platform_dir(xdg: &str, xdg_default: &str, mac: &str, windows: &str) -> PathB
 }
 
 impl Settings {
+    /// How the agent asked to look.
+    pub fn agent_look(&self, id: &str) -> Branding {
+        self.agent_looks.get(id).cloned().unwrap_or_default()
+    }
+
+    /// How to show the agent: the user's choices, then the agent's.
+    pub fn look(&self, id: &str) -> Branding {
+        let own = self.own_looks.get(id).cloned().unwrap_or_default();
+        let sent = self.agent_look(id);
+        let pick = |own: Option<String>, sent: Option<String>| own.or(sent).filter(|v| !v.is_empty());
+        Branding {
+            logo: pick(own.logo, sent.logo),
+            accent: pick(own.accent, sent.accent),
+            welcome: pick(own.welcome, sent.welcome),
+        }
+    }
+
+    /// The accent colour while this agent is selected; `None` leaves it to the theme.
+    ///
+    /// A colour the user set for this agent comes first, then the user's own theme or accent.
+    /// The agent's colour only replaces the default look.
+    pub fn accent_for(&self, id: Option<&str>) -> Option<String> {
+        let own = id.and_then(|id| self.own_looks.get(id)?.accent.clone());
+        match own {
+            Some(own) if !own.is_empty() => Some(own),
+            _ if self.accent.is_some() || self.theme_name.is_some() => self.accent.clone(),
+            _ => id.and_then(|id| self.look(id).accent),
+        }
+    }
+
     pub fn path() -> PathBuf {
         config_dir().join("settings.json")
     }

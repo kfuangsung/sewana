@@ -157,6 +157,29 @@ colour name, are listed in the panel.
 - [The built-in themes](https://github.com/kfuangsung/sewana/tree/main/crates/sewana-app/themes)
   are files of the same kind, to copy from.
 
+## An agent's own look
+
+Whoever serves an agent can give it a logo, an accent colour and a welcome text:
+
+```python
+serve(agent, logo="logo.png", accent="#0F766E", welcome="Ask me about orders")
+```
+
+or `sewana serve agent.py:graph --logo logo.png --accent "#0F766E" --welcome "Ask me about orders"`.
+
+- The logo is a PNG, JPEG, WebP or GIF of at most 256 KB; square ones look best. The app shows it
+  at up to 128 pixels.
+- The welcome text is at most 500 characters.
+- An agent the app launches itself is loaded from its file, so set its look there:
+  `agent = sewana.adapt(graph, logo=Path(__file__).with_name("logo.png"))`. The look appears with
+  the first message, and the app remembers it.
+
+**Changing it in the app:** point at the agent in the sidebar and press the palette button. For
+each of the three, use the agent's, your own, or none.
+
+**Which colour wins:** one you set for that agent, then a theme or accent colour you picked under
+**Appearance**, then the agent's own. The agent's colour only replaces the default look.
+
 ## The window
 
 Drag the title bar to move the window; double-click it to maximize. F11 (Ctrl+Cmd+F on

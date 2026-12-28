@@ -14,6 +14,7 @@
 //! let run = transport.run(&AgentEndpoint::http("http://127.0.0.1:8000/"), input);
 //! while let Ok(update) = run.updates.recv_blocking() {
 //!     match update {
+//!         RunUpdate::Ready(agent) => println!("this is {}", agent.name),
 //!         RunUpdate::Event(event) => println!("{}", event.to_json()),
 //!         RunUpdate::Warning(w) => eprintln!("warning: {w}"),
 //!         RunUpdate::Failed(e) => { eprintln!("failed: {e}"); break }
@@ -38,6 +39,8 @@ pub use stdio::StdioCommand;
 /// What a run reports, in order: events and warnings, then exactly one `Done` or `Failed`.
 #[derive(Debug)]
 pub enum RunUpdate {
+    /// Who the agent is: the first update of a run by an agent this app launched.
+    Ready(Box<AgentInfo>),
     Event(Event),
     /// Something went wrong but the run continues (e.g. one unparseable event).
     Warning(TransportError),
@@ -61,6 +64,56 @@ pub struct AgentInfo {
     pub protocol_version: String,
     #[serde(default)]
     pub sewana: String,
+    /// How the agent wants to look. Anything unusable in it is left out.
+    #[serde(default, skip_serializing_if = "Branding::is_empty")]
+    pub branding: Branding,
+}
+
+/// A logo, an accent colour and a welcome text. An agent's own come over the network: check
+/// them before use.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Branding {
+    /// A picture as a `data:` URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
+    /// `#rrggbb`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    /// What an empty chat says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub welcome: Option<String>,
+}
+
+impl Branding {
+    pub fn is_empty(&self) -> bool {
+        *self == Branding::default()
+    }
+}
+
+impl<'de> Deserialize<'de> for Branding {
+    /// Never fails: looks are no reason to refuse an agent.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let text = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_string);
+        Ok(Branding { logo: text("logo"), accent: text("accent"), welcome: text("welcome") })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_branding_does_not_hide_the_agent() {
+        for (branding, accent) in
+            [(r##"{"accent": "#0F766E", "logo": 5}"##, Some("#0F766E")), ("null", None), ("[1]", None)]
+        {
+            let info = format!(r#"{{"name": "orders", "branding": {branding}}}"#);
+            let info: AgentInfo = serde_json::from_str(&info).expect("info");
+            assert_eq!(info.name, "orders");
+            assert_eq!(info.branding, Branding { accent: accent.map(Into::into), ..Branding::default() });
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

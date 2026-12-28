@@ -1,8 +1,12 @@
 //! The panel for picking a theme, an accent colour and a text size. Changes show at once.
 
-use gpui_kit::component::{
-    Colorize, Selectable, Sizable,
-    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+use gpui_kit::{
+    Hsla,
+    component::{
+        Colorize, Selectable, Sizable,
+        color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
+        try_parse_color,
+    },
 };
 
 use super::*;
@@ -24,14 +28,14 @@ impl Workspace {
                 None
             }
             None => {
-                let shown = appearance::accent(&self.settings).unwrap_or(cx.theme().primary);
+                let shown = self.accent().unwrap_or(cx.theme().primary);
                 let accent = cx.new(|cx| ColorPickerState::new(window, cx).default_value(shown));
                 let subscription =
-                    cx.subscribe_in(&accent, window, |this, _, event: &ColorPickerEvent, window, cx| {
+                    cx.subscribe_in(&accent, window, |this, _, event: &ColorPickerEvent, _, cx| {
                         let ColorPickerEvent::Change(Some(color)) = event else { return };
                         this.settings.accent = Some(color.alpha(1.).to_hex());
                         // Dragging a slider changes it many times a second: saved on closing.
-                        this.show_appearance(window, cx);
+                        this.show_appearance(cx);
                     });
                 Some(AppearancePanel { accent, _subscription: subscription })
             }
@@ -40,20 +44,23 @@ impl Workspace {
     }
 
     /// Show the settings as they are now, and keep them.
-    pub(super) fn change_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn change_appearance(&mut self, cx: &mut Context<Self>) {
         self.save_settings();
-        self.show_appearance(window, cx);
+        self.show_appearance(cx);
     }
 
-    pub(super) fn show_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        appearance::apply(&self.settings, window, cx);
-        if let Some(panel) = &self.appearance
-            && self.settings.accent.is_none()
-        {
-            let primary = cx.theme().primary;
-            panel.accent.update(cx, |picker, cx| picker.set_value(primary, window, cx));
+    pub(super) fn show_appearance(&mut self, cx: &mut Context<Self>) {
+        // Both sides of a comparison share one window: the first one decides.
+        if !self.beside {
+            appearance::apply(&self.settings, self.accent(), self.system_mode, cx);
         }
         cx.notify();
+    }
+
+    /// The accent colour for the agent shown; `None` is the theme's.
+    fn accent(&self) -> Option<Hsla> {
+        let id = self.connection.as_ref().map(|c| c.id.as_str());
+        try_parse_color(&self.settings.accent_for(id)?).ok()
     }
 
     fn open_themes_folder(&mut self, cx: &mut Context<Self>) {
@@ -64,11 +71,27 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_appearance(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_appearance(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let picker = self.appearance.as_ref()?.accent.clone();
         let theme = cx.theme().clone();
+        if self.settings.accent.is_none() && picker.read(cx).value() != Some(theme.primary) {
+            picker.update(cx, |picker, cx| picker.set_value(theme.primary, window, cx));
+        }
         let chosen = appearance::chosen(&self.settings, cx);
-        let accent = appearance::accent(&self.settings);
+        let accent = self.accent();
+        let id = self.connection.as_ref().map(|c| c.id.as_str());
+        let set_for_agent =
+            id.and_then(|id| self.settings.own_looks.get(id)?.accent.as_ref()).is_some_and(|a| !a.is_empty());
+        let accent_from = match (&self.settings.accent, accent) {
+            _ if set_for_agent => "This agent has its own",
+            (Some(_), _) => "",
+            (None, Some(_)) => "From the agent",
+            (None, None) => "From the theme",
+        };
         let section = |label: &'static str| {
             v_flex()
                 .gap_1p5()
@@ -83,9 +106,9 @@ impl Workspace {
                         .outline()
                         .label(label)
                         .selected(self.settings.theme == mode)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.settings.theme = mode;
-                            this.change_appearance(window, cx);
+                            this.change_appearance(cx);
                         }))
                 });
         let names: Vec<_> =
@@ -113,10 +136,10 @@ impl Workspace {
                         )
                         .child(name),
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let default = pick == appearance::DEFAULT_THEME;
                     this.settings.theme_name = (!default).then(|| pick.to_string());
-                    this.change_appearance(window, cx);
+                    this.change_appearance(cx);
                 }))
         });
         let sizes = TEXT_SIZES.map(|(label, size)| {
@@ -125,9 +148,9 @@ impl Workspace {
                 .outline()
                 .label(label)
                 .selected(self.settings.font_size == size)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.settings.font_size = size;
-                    this.change_appearance(window, cx);
+                    this.change_appearance(cx);
                 }))
         });
         let list = |title: &'static str, items: Vec<SharedString>| {
@@ -184,24 +207,24 @@ impl Workspace {
                         .child(section("Theme").child(h_flex().flex_wrap().gap_1().children(palettes)))
                         .child(
                             section("Accent colour").child(
-                                h_flex().gap_2().child(ColorPicker::new(&picker).small()).child(
-                                    match accent {
-                                        Some(_) => Button::new("accent-reset")
-                                            .small()
-                                            .ghost()
-                                            .label("Use the theme's")
-                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                                this.settings.accent = None;
-                                                this.change_appearance(window, cx);
-                                            }))
-                                            .into_any_element(),
-                                        None => div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("From the theme")
-                                            .into_any_element(),
-                                    },
-                                ),
+                                h_flex()
+                                    .gap_2()
+                                    .child(ColorPicker::new(&picker).small())
+                                    .when(self.settings.accent.is_some(), |el| {
+                                        el.child(
+                                            Button::new("accent-reset")
+                                                .small()
+                                                .ghost()
+                                                .label("Use the theme's")
+                                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                                    this.settings.accent = None;
+                                                    this.change_appearance(cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(accent_from),
+                                    ),
                             ),
                         )
                         .child(section("Text size").child(h_flex().gap_1().children(sizes)))

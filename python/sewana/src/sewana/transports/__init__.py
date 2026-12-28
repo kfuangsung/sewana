@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from typing import Any
 
 from ag_ui.core import BaseEvent, EventType, RunAgentInput, RunErrorEvent
 
 from sewana.adapters import AgentAdapter
+from sewana.branding import branding_of
 
 log = logging.getLogger("sewana")
 
@@ -47,12 +49,15 @@ async def guarded_run(adapter: AgentAdapter, run_input: RunAgentInput) -> AsyncI
         )
 
 
-def agent_info(adapter: AgentAdapter) -> dict[str, str]:
+def agent_info(adapter: AgentAdapter) -> dict[str, Any]:
+    """Who the agent is, and how it wants to look (``branding``, only if it has any)."""
     from sewana import __version__
 
+    branding = branding_of(adapter).to_dict()
     return {
         "name": adapter.name,
         "framework": adapter.framework,
         "protocolVersion": PROTOCOL_VERSION,
         "sewana": __version__,
+        **({"branding": branding} if branding else {}),
     }

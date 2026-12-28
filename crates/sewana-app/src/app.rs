@@ -5,40 +5,43 @@
 //! it in batches, appends each batch to the SQLite log and applies it to the thread model,
 //! which notifies the views once per batch.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowOptions, actions,
+    AnyElement, AppContext, AsyncApp, Bounds, ClickEvent, Context, Decorations, Entity, Image,
+    InteractiveElement, IntoElement, KeyBinding, ObjectFit, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, TitlebarOptions, WeakEntity, Window,
+    WindowOptions, actions,
     assets::IconName as MoreIcons,
     component::{
-        ActiveTheme, IconName, Sizable, StyledExt, TitleBar,
+        ActiveTheme, IconName, Sizable, StyledExt, ThemeMode, TitleBar,
         button::{Button, ButtonVariants},
         h_flex,
         scroll::ScrollableElement,
         v_flex,
     },
-    div,
+    div, img,
     prelude::FluentBuilder,
     px, relative, size,
 };
 use serde_json::json;
 use sewana_core::{Event, ResumeEntry};
 use sewana_store::{LogEntry, Media, PersistError, Store, Thread, ThreadSummary, UserInput, Variants};
-use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport, TransportError};
+use sewana_transport::{AgentEndpoint, AgentInfo, Branding, RunHandle, RunUpdate, Transport, TransportError};
 use sewana_ui::{ChatEvent, ChatView, PanelEvent, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
 use crate::{
     appearance::{self, Themes},
     connections::{Connection, ConnectionKind},
     launcher::{ConnectForm, ConnectFormEvent},
+    look_form::LookForm,
     settings::{SavedWindow, Settings, ThemeChoice, data_dir},
     tail::now_ms,
 };
 
 mod appearance_panel;
 mod compare;
+mod looks;
 mod recordings;
 mod tokens;
 
@@ -89,6 +92,8 @@ impl AgentClient for Transport {
 struct ActiveRun {
     /// The first version of the chat it runs in.
     root: Option<String>,
+    /// The connection it runs on; another one may be selected by now.
+    agent: String,
     handle: Rc<RunHandle>,
     _task: Task<()>,
 }
@@ -107,6 +112,9 @@ pub struct Workspace {
     comparison: Option<Comparison>,
     connection: Option<Connection>,
     agent_info: HashMap<String, AgentInfo>,
+    /// Looks as agents last sent them, by connection id.
+    sent_looks: HashMap<String, Branding>,
+    logos: HashMap<String, Arc<Image>>,
     threads: Vec<ThreadSummary>,
     /// The thread shown; `None` until the first message of a new chat is sent.
     thread_id: Option<String>,
@@ -116,7 +124,10 @@ pub struct Workspace {
     chat: Entity<ChatView>,
     panel: Entity<SidePanel>,
     connect_form: Option<(Entity<ConnectForm>, Subscription)>,
+    look_form: Option<(Entity<LookForm>, Subscription)>,
     appearance: Option<AppearancePanel>,
+    /// Whether the desktop is light or dark.
+    system_mode: ThemeMode,
     active: Option<ActiveRun>,
     /// The chat shown is being played back, not run.
     replay: Option<Replay>,
@@ -212,6 +223,8 @@ impl Workspace {
             comparison: None,
             connection: None,
             agent_info: HashMap::new(),
+            sent_looks: HashMap::new(),
+            logos: HashMap::new(),
             threads: Vec::new(),
             thread_id: None,
             root: None,
@@ -219,7 +232,9 @@ impl Workspace {
             chat,
             panel,
             connect_form: None,
+            look_form: None,
             appearance: None,
+            system_mode: window.appearance().into(),
             active: None,
             replay: None,
             answers: HashMap::new(),
@@ -228,12 +243,15 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         if !beside {
-            appearance::apply(&workspace.settings, window, cx);
             // A theme file changed, or the desktop switched between light and dark.
-            workspace._subscriptions.push(cx.observe_global_in::<Themes>(window, Self::show_appearance));
-            workspace._subscriptions.push(cx.observe_window_appearance(window, Self::show_appearance));
+            workspace._subscriptions.push(cx.observe_global::<Themes>(Self::show_appearance));
+            workspace._subscriptions.push(cx.observe_window_appearance(window, |this, window, cx| {
+                this.system_mode = window.appearance().into();
+                this.show_appearance(cx);
+            }));
             workspace.migrate_tokens(cx);
         }
+        workspace.load_logos();
         workspace.select_connection(connection, cx);
         workspace
     }
@@ -314,15 +332,24 @@ impl Workspace {
         let connected = self.connection.is_some();
         let history = self.store.is_some();
         let beside = self.beside;
+        let id = self.connection.as_ref().map(|c| c.id.as_str()).unwrap_or_default();
+        let logo = self.logos.get(id).cloned();
+        let welcome = self.settings.look(id).welcome;
         let demo = !beside && self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
         self.chat.update(cx, |chat, cx| {
             if demo {
                 // Side by side, the message also goes to a real agent.
                 let text = if compared { sewana_ui::DEFAULT_WELCOME } else { crate::demo::WELCOME };
-                chat.set_welcome(text, crate::demo::SUGGESTIONS, cx);
+                chat.set_welcome(
+                    welcome.as_deref().unwrap_or(text).to_string(),
+                    crate::demo::SUGGESTIONS,
+                    cx,
+                );
             } else {
-                chat.set_welcome(sewana_ui::DEFAULT_WELCOME, [""; 0], cx);
+                let text = welcome.unwrap_or_else(|| sewana_ui::DEFAULT_WELCOME.into());
+                chat.set_welcome(text, [""; 0], cx);
             }
+            chat.set_logo(logo, cx);
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
             // An edit on one side would leave the two answering different questions.
@@ -342,6 +369,7 @@ impl Workspace {
             self.save_settings();
         }
         self.connection = connection;
+        self.show_appearance(cx); // the agent may bring its own accent colour
         self.refresh_threads();
         self.new_chat(cx);
         self.load_token(cx);
@@ -361,6 +389,7 @@ impl Workspace {
                 match reply {
                     Ok(info) => {
                         if let Some(info) = info {
+                            ws.remember_look(&connection.id, &info.branding, cx);
                             ws.agent_info.insert(connection.id.clone(), info);
                         }
                         if current && ws.notice_is_reachability {
@@ -680,7 +709,7 @@ impl Workspace {
             });
         });
         let root = self.root_of(&thread_id);
-        self.active = Some(ActiveRun { root, handle, _task: task });
+        self.active = Some(ActiveRun { root, agent: connection.id.clone(), handle, _task: task });
         if self.is_compared() {
             self.update_header(cx); // without the last answer's numbers
         }
@@ -697,8 +726,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut events: Vec<(Event, Option<u64>)> = Vec::new();
+        let agent = self.active.as_ref().map(|run| run.agent.clone());
         for update in batch {
             match update {
+                RunUpdate::Ready(info) => {
+                    if let Some(id) = &agent {
+                        self.remember_look(id, &info.branding, cx);
+                        self.agent_info.insert(id.clone(), *info);
+                        self.update_header(cx);
+                    }
+                }
                 RunUpdate::Event(mut event) => {
                     media.shrink(&mut event);
                     events.push((event, Some(now_ms())))
@@ -739,17 +776,6 @@ impl Workspace {
         self.persist(thread_id, &entries, cx);
         if self.thread_id.as_deref() == Some(thread_id) {
             self.model.update(cx, |model, cx| model.apply_batch(&events, cx));
-            // A stdio agent introduces itself with its ready event.
-            for (event, _) in &events {
-                if let Event::Custom(custom) = event
-                    && custom.name == "sewana.ready"
-                    && let (Some(connection), Ok(info)) =
-                        (&self.connection, serde_json::from_value::<AgentInfo>(custom.value.clone()))
-                {
-                    self.agent_info.insert(connection.id.clone(), info);
-                    self.update_header(cx);
-                }
-            }
         }
         cx.notify();
     }
@@ -809,6 +835,9 @@ impl Workspace {
             self.forget_token(id, cx);
         }
         self.settings.connections.retain(|c| c.id != id);
+        self.settings.agent_looks.remove(id);
+        self.settings.own_looks.remove(id);
+        self.sent_looks.remove(id);
         if self.settings.last_connection.as_deref() == Some(id) {
             self.settings.last_connection = None;
         }
@@ -895,13 +924,21 @@ impl Workspace {
                         let pick = c.clone();
                         let compare = c.clone();
                         let remove_id = c.id.clone();
+                        let look_id = c.id.clone();
                         let icon = match c.kind {
                             crate::connections::ConnectionKind::Http { .. } => IconName::Globe,
                             crate::connections::ConnectionKind::Launch { .. } => IconName::SquareTerminal,
                             crate::connections::ConnectionKind::Demo => IconName::Play,
                         };
                         item(SharedString::from(format!("agent-{}", c.id)), is_selected)
-                            .child(icon)
+                            .child(match self.logos.get(&c.id) {
+                                Some(logo) => img(logo.clone())
+                                    .size_4()
+                                    .flex_none()
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element(),
+                                None => icon.into_any_element(),
+                            })
                             .child(div().flex_1().truncate().child(SharedString::from(c.name.clone())))
                             .when(!is_selected && selected.is_some(), |el| {
                                 el.child(
@@ -921,6 +958,19 @@ impl Workspace {
                                     ),
                                 )
                             })
+                            .child(
+                                div().invisible().group_hover("item", |s| s.visible()).child(
+                                    Button::new(SharedString::from(format!("look-agent-{}", c.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(MoreIcons::Palette)
+                                        .tooltip("Logo, colour and welcome text")
+                                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_look_form(&look_id, window, cx)
+                                        })),
+                                ),
+                            )
                             .child(
                                 div().invisible().group_hover("item", |s| s.visible()).child(
                                     Button::new(SharedString::from(format!("remove-agent-{}", c.id)))
@@ -1018,13 +1068,13 @@ impl Workspace {
                             .ghost()
                             .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
                             .tooltip("Toggle light/dark")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 this.settings.theme = if cx.theme().mode.is_dark() {
                                     ThemeChoice::Light
                                 } else {
                                     ThemeChoice::Dark
                                 };
-                                this.change_appearance(window, cx);
+                                this.change_appearance(cx);
                             })),
                     )
                     .child(
@@ -1073,7 +1123,9 @@ impl Render for Workspace {
                 .child(div().flex_1().min_h_0().child(self.chat.clone()))
                 .into_any_element();
         }
-        let overlay = self.connect_form.as_ref().map(|(form, _)| {
+        let form = self.connect_form.as_ref().map(|(form, _)| form.clone().into_any_element());
+        let form = form.or(self.look_form.as_ref().map(|(form, _)| form.clone().into_any_element()));
+        let overlay = form.map(|form| {
             div()
                 .id("connect-overlay")
                 .absolute()
@@ -1082,9 +1134,9 @@ impl Render for Workspace {
                 .items_center()
                 .justify_center()
                 .bg(theme.overlay)
-                .child(form.clone())
+                .child(form)
         });
-        let appearance = self.render_appearance(cx);
+        let appearance = self.render_appearance(window, cx);
         let title_bar = draws_title_bar(window).then(|| {
             TitleBar::new()
                 .child(div().text_sm().text_color(theme.muted_foreground).child(self.window_title(cx)))

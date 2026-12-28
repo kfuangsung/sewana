@@ -6,6 +6,7 @@ import ipaddress
 import os
 from typing import Any, Literal
 
+from sewana.branding import Logo
 from sewana.detect import adapt
 
 Transport = Literal["http", "stdio"]
@@ -59,6 +60,9 @@ def serve(
     path: str = "/",
     token: str | None = None,
     allow_unauthenticated: bool = False,
+    logo: Logo | None = None,
+    accent: str | None = None,
+    welcome: str | None = None,
     **options: Any,
 ) -> None:
     """Serve ``agent`` over AG-UI until interrupted.
@@ -75,9 +79,14 @@ def serve(
             ``SEWANA_TOKEN`` environment variable when set.
         allow_unauthenticated: serve without a token on a ``host`` other machines can reach.
             Without it that combination is a ``ValueError``.
+        logo: a PNG, JPEG, WebP or GIF file (or its bytes) of at most 256 KB, shown next to
+            the agent's name in the app.
+        accent: a colour such as ``"#0F766E"`` for the app's buttons and links while this
+            agent is selected. A theme or accent colour the user picked wins.
+        welcome: what an empty chat says, at most 500 characters.
         options: passed to the framework adapter (e.g. ``deps_factory`` for PydanticAI).
     """
-    adapter = adapt(agent, name=name, **options)
+    adapter = adapt(agent, name=name, logo=logo, accent=accent, welcome=welcome, **options)
     if transport == "stdio":
         from sewana.transports.stdio import run_stdio
 

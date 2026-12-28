@@ -16,6 +16,13 @@ Malformed or out-of-order events become recorded issues, not crashes. The confor
 suite replays golden streams recorded from each framework's real adapter; see the
 [capability matrix](capabilities.md) for what each one emits.
 
+## Agent info
+
+`GET /info`, and the `sewana.ready` line of an agent the app launches, say who the agent is:
+`name`, `framework`, `protocolVersion`, `sewana` (the package's version) and, if it has any,
+`branding` with `logo` (a `data:` URL), `accent` (`#rrggbb`) and `welcome`. This is a Sewana
+extension; the app works without it.
+
 ## Resumable runs
 
 `sewana serve` and the app add one extension to plain AG-UI over HTTP: a run survives a

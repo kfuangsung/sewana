@@ -3,12 +3,16 @@
 
 mod attachments;
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, ClickEvent, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window,
+    FocusHandle, Focusable, Image, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, Subscription,
+    Window,
     assets::IconName as MoreIcons,
     component::{
         ActiveTheme, Disableable, IconName, Sizable, StyledExt,
@@ -21,7 +25,7 @@ use gpui_kit::{
         text::{TextView, TextViewState},
         v_flex,
     },
-    div,
+    div, img,
     prelude::FluentBuilder,
     px,
 };
@@ -118,6 +122,7 @@ pub struct ChatView {
     subtitle: SharedString,
     connected: bool,
     welcome: SharedString,
+    logo: Option<Arc<Image>>,
     suggestions: Vec<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -174,6 +179,7 @@ impl ChatView {
             subtitle: SharedString::default(),
             connected: true,
             welcome: DEFAULT_WELCOME.into(),
+            logo: None,
             suggestions: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -307,6 +313,20 @@ impl ChatView {
     ) {
         self.welcome = text.into();
         self.suggestions = suggestions.into_iter().map(Into::into).collect();
+        cx.notify();
+    }
+
+    pub fn logo(&self) -> Option<&Arc<Image>> {
+        self.logo.as_ref()
+    }
+
+    pub fn welcome(&self) -> &str {
+        &self.welcome
+    }
+
+    /// The agent's logo, shown in the header and in an empty chat.
+    pub fn set_logo(&mut self, logo: Option<Arc<Image>>, cx: &mut Context<Self>) {
+        self.logo = logo;
         cx.notify();
     }
 
@@ -1007,6 +1027,9 @@ impl Render for ChatView {
             .gap_2()
             .border_b_1()
             .border_color(theme.border)
+            .children(
+                self.logo.clone().map(|logo| img(logo).size_5().flex_none().object_fit(ObjectFit::Contain)),
+            )
             .child(div().text_sm().font_semibold().truncate().child(self.title.clone()))
             .child(
                 div()
@@ -1071,7 +1094,10 @@ impl Render for ChatView {
                     .justify_center()
                     .gap_2()
                     .text_color(theme.muted_foreground)
-                    .child(div().text_2xl().child(IconName::Bot))
+                    .child(match self.logo.clone() {
+                        Some(logo) => img(logo).size_16().object_fit(ObjectFit::Contain).into_any_element(),
+                        None => div().text_2xl().child(IconName::Bot).into_any_element(),
+                    })
                     .px_4()
                     .child(div().text_sm().text_center().child(self.welcome.clone()))
                     .children(self.suggestions.iter().enumerate().map(|(ix, text)| {
