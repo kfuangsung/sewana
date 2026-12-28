@@ -5,7 +5,7 @@
 # Sewana (เสวนา)
 
 **A fast, native desktop app for talking to your AI agents.**<br>
-Watch them plan, call tools and hand work to subagents, and approve steps before they run.
+Watch them plan, call tools and hand work to subagents, and approve steps when they ask.
 
 [![crates.io](https://img.shields.io/crates/v/sewana-app)](https://crates.io/crates/sewana-app)
 [![PyPI](https://img.shields.io/pypi/v/sewana)](https://pypi.org/project/sewana/)
@@ -39,6 +39,10 @@ offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gi
 - **Native and quick.** Built in Rust on [GPUI](https://gpui.rs), with no browser and no
   Electron. Long answers keep streaming smoothly.
 - **No account, no Sewana telemetry.** Chat history is saved on your computer.
+
+| Approve or reject a step | Dark theme, with the agent's plan |
+| :---: | :---: |
+| ![A delete_file tool card marked Needs approval, with Reject and Approve buttons](docs/assets/screenshot-approval.png) | ![A research run in the dark theme: tool calls and a subagent's findings in the chat, the finished plan on the right](docs/assets/screenshot-dark.png) |
 
 ## Quick start
 
