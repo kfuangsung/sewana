@@ -1,64 +1,175 @@
+<div align="center">
+
+<img src="packaging/icons/sewana.svg" width="96" alt="Sewana logo">
+
 # Sewana (เสวนา)
 
-A native desktop UI for AI agents, built on Rust's [GPUI](https://gpui.rs). It speaks the
-[AG-UI](https://docs.ag-ui.com) protocol, so one client works with LangGraph, LangChain,
-Deep Agents, PydanticAI, CrewAI and LlamaIndex. Think CopilotKit-style agent UI, but native:
-no browser, no Electron.
+**A fast, native desktop app for talking to your AI agents.**<br>
+Watch them plan, call tools and hand work to subagents, and approve steps before they run.
 
-*Sewana* means both "keeping company with the wise" (Pali *sevanā*) and "a discussion" (modern Thai).
+[![crates.io](https://img.shields.io/crates/v/sewana-app)](https://crates.io/crates/sewana-app)
+[![PyPI](https://img.shields.io/pypi/v/sewana)](https://pypi.org/project/sewana/)
+[![Rust tests](https://github.com/kfuangsung/sewana/actions/workflows/rust.yml/badge.svg?branch=main)](https://github.com/kfuangsung/sewana/actions/workflows/rust.yml)
+[![Python tests](https://github.com/kfuangsung/sewana/actions/workflows/python.yml/badge.svg?branch=main)](https://github.com/kfuangsung/sewana/actions/workflows/python.yml)
+[![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)](#license)
+
+[**Download**](https://github.com/kfuangsung/sewana/releases) ·
+[**Quick start**](#quick-start) ·
+[**Documentation**](https://kfuangsung.github.io/sewana/) ·
+[**Examples**](examples) ·
+[**Good to know**](#good-to-know)
 
 ![Sewana running a Deep Agents researcher: the plan ticks off, two subagents report back, a report file appears in the Files panel and the answer streams in with a table](docs/assets/demo.gif)
 
-<sub>A [Deep Agents example](examples/deep_agent_research) run with its scripted model, rendered
+<sub>A [Deep Agents example](examples/deep_agent_research) with a scripted model, rendered
 offscreen from the real app by [`scripts/demo/make-gif.sh`](scripts/demo/make-gif.sh).</sub>
 
-## Install
+</div>
 
-- **Desktop app**: download it from [Releases](https://github.com/kfuangsung/sewana/releases):
-  an AppImage or tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), a zip for
-  Windows. The builds are not signed yet, so macOS and Windows warn on first launch.
-  Or build it: `cargo install sewana-app` (Linux needs a few dev packages, see
-  [docs/development.md](docs/development.md)).
-- **Python bridge**, next to your agent: `pip install "sewana[langgraph]"` (extras:
-  `langgraph`, `deepagents`, `pydantic-ai`, `crewai`, `llamaindex`, `all`).
+## Why Sewana
 
-Both install a `sewana` command; each hands the other's subcommands over, so `sewana serve`
-and `sewana open` work whichever comes first on PATH.
+- **One app for every agent.** It works with LangGraph, LangChain, Deep Agents, PydanticAI,
+  CrewAI and LlamaIndex through the open [AG-UI](https://docs.ag-ui.com) protocol.
+- **One line to connect.** Add `serve(agent)` to the agent you already have. There is no
+  frontend to build.
+- **See what the agent is doing.** Tool calls, plans, files, subagents, shared state and a
+  timeline each get their own view, shown only when the agent uses them.
+- **Stay in control.** When an agent asks for permission, you get **Approve** and **Reject**
+  buttons.
+- **Native and quick.** Built in Rust on [GPUI](https://gpui.rs), with no browser and no
+  Electron. Long answers keep streaming smoothly.
+- **No account, no Sewana telemetry.** Chat history is saved on your computer.
 
 ## Quick start
 
-Serve any supported agent with one call:
+**1. Get the app** from [Releases](https://github.com/kfuangsung/sewana/releases): an AppImage
+or tarball for Linux, a `.dmg` for macOS (Apple silicon or Intel), or a zip for Windows.
+
+**2. Install the Python bridge** next to your agent (Python 3.11 or newer):
+
+```sh
+pip install "sewana[langgraph]"   # or: deepagents, pydantic-ai, crewai, llamaindex, all
+```
+
+**3. Serve your agent:**
 
 ```python
 from sewana import serve
 
-serve(agent)   # LangGraph graph, create_agent(), create_deep_agent(), PydanticAI Agent, CrewAI Crew/Flow, LlamaIndex Workflow
+serve(agent)
 ```
 
-or from the shell: `pip install "sewana[langgraph]"`, then `sewana serve my_agent.py:graph`.
+Or from a terminal: `sewana serve my_agent.py:graph`.
 
-Open the Sewana app and connect to `http://127.0.0.1:8000/`, or let the app launch the agent
-itself over stdio. To see the raw stream: `sewana tail http://127.0.0.1:8000/ -m "Hello"`.
+**4. Open Sewana** and connect to `http://127.0.0.1:8000/`. That's it.
 
-## What's in the repo
+### No agent or API key yet?
+
+The [examples](examples) come with scripted models, so they are free to run. With
+[uv](https://docs.astral.sh/uv/) installed:
+
+```sh
+git clone https://github.com/kfuangsung/sewana
+cd sewana/examples/deep_agent_research
+uv run sewana serve agent.py:graph
+```
+
+## Works with
+
+| Framework | Chat | Tool calls | Shared state | Approvals | Subagents |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| [LangGraph / LangChain](docs/guide/frameworks/langgraph.md) | ✅ | ✅ | ✅ | ✅ | – |
+| [Deep Agents](docs/guide/frameworks/deepagents.md) | ✅ | ✅ | ✅ | – | ✅ |
+| [PydanticAI](docs/guide/frameworks/pydantic-ai.md) | ✅ | ✅ | ✅ | ✅ | – |
+| [CrewAI](docs/guide/frameworks/crewai.md) | ✅ | ✅ | ✅ | – | – |
+| [LlamaIndex](docs/guide/frameworks/llamaindex.md) | ✅ | ✅ | ✅ | – | – |
+
+✅ means our recorded test runs cover it. A dash means not covered yet, or not supported.
+The [capability matrix](docs/capabilities.md) has the details. CrewAI and LlamaIndex need
+Python 3.11 to 3.13.
+
+> [!WARNING]
+> **CrewAI:** a fresh install currently picks a pydantic version that makes CrewAI runs
+> crash. Until this is fixed, install it with `pip install "sewana[crewai]" "pydantic<2.13"`.
+
+## Good to know
+
+Please read this before using Sewana with anything important.
+
+- **Early software.** This is version 0.1: expect bugs and breaking changes. The macOS and
+  Windows builds pass automated tests but have had little hands-on use.
+- **Agents can take real actions.** An agent the app launches runs with your user account's
+  permissions, so only run agents and tools you trust.
+- **Approvals are not a sandbox.** Sewana asks only when the agent is written to ask. Every
+  other tool runs without a prompt.
+- **AI makes mistakes.** Check answers and actions yourself, and don't rely on them alone for
+  medical, legal, financial or safety decisions.
+- **Your data.** Sewana has no telemetry, but your messages go to the agent you connect, and
+  from there to any model provider or tool it uses, under their terms and at your cost. Some
+  frameworks collect their own telemetry;
+  [CrewAI does by default](docs/guide/frameworks/crewai.md).
+- **Stored unencrypted.** Chat history and saved bearer tokens are kept as plain, unencrypted
+  files on your computer.
+- **Going beyond your own machine.** `sewana serve` listens only on your computer by default.
+  Before exposing it to a network, set a token (`--token` or `SEWANA_TOKEN`) and put HTTPS in
+  front of it.
+- **Unsigned builds.** macOS and Windows warn on first launch. Download only from this
+  repository's [Releases](https://github.com/kfuangsung/sewana/releases) page, or build it
+  yourself.
+
+## More ways to use it
+
+- **Start the agent and the app together:** `sewana open --launch agent.py:graph`
+- **Watch the raw event stream, no window needed:**
+  `sewana tail http://127.0.0.1:8000/ -m "Hello"`
+- **Build the app from source:** `cargo install sewana-app` (Linux needs a few packages first,
+  see [docs/development.md](docs/development.md))
+- **Put the chat UI in your own GPUI app:** see
+  [embedding](https://kfuangsung.github.io/sewana/embedding.html)
+
+The app and the Python package both install a `sewana` command. Each hands the other's
+subcommands over, so it works whichever comes first on your PATH.
+
+<details>
+<summary><b>What's in the repo</b></summary>
 
 | Part | What it is |
 | --- | --- |
-| [`sewana-core`](crates/sewana-core) | AG-UI 1.0 types (serde), JSON Patch state deltas. No async, no GPUI. |
-| [`sewana-transport`](crates/sewana-transport) | HTTP/SSE and stdio clients on a private Tokio runtime; events arrive over executor-agnostic channels. |
-| [`sewana-store`](crates/sewana-store) | Pure reducer from events to a thread model; capability detection; SQLite persistence. |
-| [`sewana-ui`](crates/sewana-ui) | GPUI components: chat, streaming markdown, tool cards with approvals, state, plan, files, subagents, timeline. |
 | [`sewana-app`](crates/sewana-app) | The desktop app (binary `sewana`), plus the headless `sewana tail`. |
-| [`python/sewana`](python/sewana) | `serve(agent)`: wraps each framework's official AG-UI adapter; HTTP and stdio transports; CLI. |
-| [`conformance/`](conformance) | Scenarios and recorded golden event streams, shared by both test suites. |
+| [`sewana-ui`](crates/sewana-ui) | GPUI components: chat, streaming markdown, tool cards with approvals, state, plan, files, subagents, timeline. |
+| [`sewana-store`](crates/sewana-store) | Pure reducer from events to a thread model; capability detection; SQLite persistence. |
+| [`sewana-transport`](crates/sewana-transport) | HTTP/SSE and stdio clients on a private Tokio runtime. |
+| [`sewana-core`](crates/sewana-core) | AG-UI 1.0 types (serde) and JSON Patch state deltas. No async, no GPUI. |
+| [`python/sewana`](python/sewana) | `serve(agent)`: wraps each framework's AG-UI adapter; HTTP and stdio; CLI. |
+| [`conformance/`](conformance) | Scenarios and recorded event streams, shared by both test suites. |
 | [`examples/`](examples) | Runnable agents per framework (offline by default, real models via `SEWANA_MODEL`). |
 
-Documentation: **https://kfuangsung.github.io/sewana/** (quick start, a guide per framework,
-the app, embedding the components). API reference: the crates on [docs.rs](https://docs.rs/sewana-ui) and the
-[Python API](https://kfuangsung.github.io/sewana/python/sewana.html). Framework support today: see [docs/capabilities.md](docs/capabilities.md). Design decisions are in
-[docs/decisions](docs/decisions); contributor setup is in [docs/development.md](docs/development.md).
+API reference: the crates on [docs.rs](https://docs.rs/sewana-ui) and the
+[Python API](https://kfuangsung.github.io/sewana/python/sewana.html). Design decisions are in
+[docs/decisions](docs/decisions).
+
+</details>
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome in
+[Issues](https://github.com/kfuangsung/sewana/issues). Please remove API keys and private data
+from any logs you share. To set up a build, see [docs/development.md](docs/development.md).
+
+If Sewana is useful to you, a ⭐ helps other people find it.
+
+## The name
+
+*Sewana* means both "keeping company with the wise" (Pali *sevanā*) and "a discussion"
+(modern Thai).
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. As both licenses say, the software is provided
+"as is", without warranty of any kind.
+
+Sewana is an independent project. It is not affiliated with, endorsed by or sponsored by the
+makers of AG-UI, GPUI, LangChain, LangGraph, Deep Agents, PydanticAI, CrewAI, LlamaIndex or any
+other product named here. Those names and trademarks belong to their owners and are used only
+to say what Sewana works with.
