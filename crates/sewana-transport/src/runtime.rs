@@ -52,7 +52,13 @@ impl RunHandle {
         self.cancel.is_cancelled()
     }
 
-    /// A handle for tests and replays: updates come from your own sender.
+    /// Says whether the run was cancelled, for a [`RunHandle::detached`] run's own task.
+    pub fn cancel_flag(&self) -> impl Fn() -> bool + Send + 'static {
+        let token = self.cancel.clone();
+        move || token.is_cancelled()
+    }
+
+    /// A handle for tests, replays and in-process agents: updates come from your own sender.
     pub fn detached(run_id: impl Into<String>, updates: async_channel::Receiver<RunUpdate>) -> Self {
         RunHandle { run_id: run_id.into(), updates, cancel: CancellationToken::new() }
     }

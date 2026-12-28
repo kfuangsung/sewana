@@ -1,5 +1,9 @@
 # Quick start
 
+> **Just want to look around?** From version 0.2, the app opens on a built-in demo agent that
+> needs no Python, server or API key. Its answers are scripted and nothing leaves your computer.
+> `sewana open --demo` brings it back later.
+
 ## 1. Serve an agent
 
 ```sh

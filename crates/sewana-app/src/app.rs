@@ -29,11 +29,15 @@ use sewana_transport::{AgentEndpoint, AgentInfo, RunHandle, RunUpdate, Transport
 use sewana_ui::{ChatEvent, ChatView, SidePanel, ThreadModel, ToolRenderers, approval_payload};
 
 use crate::{
-    connections::Connection,
+    connections::{Connection, ConnectionKind},
     launcher::{ConnectForm, ConnectFormEvent},
     settings::{SavedWindow, Settings, ThemeChoice, data_dir},
     tail::now_ms,
 };
+
+mod tokens;
+
+use tokens::{Keychain, TokenStore};
 
 actions!(
     sewana,
@@ -82,6 +86,9 @@ struct ActiveRun {
 
 pub struct Workspace {
     settings: Settings,
+    tokens: Rc<dyn TokenStore>,
+    /// The connection whose token the keychain is fetching, and a message to send after.
+    waiting_for_token: Option<(String, Option<String>)>,
     /// Write settings changes to disk (off in tests).
     persist_settings: bool,
     store: Option<Store>,
@@ -104,6 +111,16 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What a [`Workspace`] is built from. Tests bring their own.
+pub struct Parts {
+    pub settings: Settings,
+    pub store: Option<Store>,
+    pub store_error: Option<String>,
+    pub client: Rc<dyn AgentClient>,
+    pub tokens: Rc<dyn TokenStore>,
+    pub persist_settings: bool,
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
@@ -111,23 +128,18 @@ impl Workspace {
             Ok(store) => (Some(store), None),
             Err(err) => (None, Some(format!("History is off: {err}"))),
         };
-        let transport = match Transport::new() {
+        let client = match Transport::new() {
             Ok(t) => Rc::new(t),
             Err(err) => panic!("cannot start the transport runtime: {err}"),
         };
-        Self::with_parts(settings, store, store_error, transport, true, window, cx)
+        let parts =
+            Parts { settings, store, store_error, client, tokens: Rc::new(Keychain), persist_settings: true };
+        Self::with_parts(parts, window, cx)
     }
 
     /// Build a workspace from explicit parts (tests use an in-memory store).
-    pub fn with_parts(
-        settings: Settings,
-        store: Option<Store>,
-        store_error: Option<String>,
-        client: Rc<dyn AgentClient>,
-        persist_settings: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn with_parts(parts: Parts, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Parts { settings, store, store_error, client, tokens, persist_settings } = parts;
         let model = cx.new(|_| ThreadModel::new(Thread::new(new_id("thread"))));
         let chat = cx.new(|cx| ChatView::new(model.clone(), ToolRenderers::with_defaults(), window, cx));
         let panel = cx.new(|cx| SidePanel::new(model.clone(), cx));
@@ -154,6 +166,8 @@ impl Workspace {
             .cloned();
         let mut workspace = Workspace {
             settings,
+            tokens,
+            waiting_for_token: None,
             persist_settings,
             store,
             client,
@@ -172,6 +186,7 @@ impl Workspace {
             _subscriptions: subscriptions,
         };
         apply_theme(workspace.settings.theme, window, cx);
+        workspace.migrate_tokens(cx);
         workspace.select_connection(connection, cx);
         workspace
     }
@@ -230,7 +245,13 @@ impl Workspace {
             None => "No agent selected".into(),
         };
         let connected = self.connection.is_some();
+        let demo = self.connection.as_ref().is_some_and(|c| c.kind == ConnectionKind::Demo);
         self.chat.update(cx, |chat, cx| {
+            if demo {
+                chat.set_welcome(crate::demo::WELCOME, crate::demo::SUGGESTIONS, cx);
+            } else {
+                chat.set_welcome(sewana_ui::DEFAULT_WELCOME, [""; 0], cx);
+            }
             chat.set_header(title, subtitle, cx);
             chat.set_connected(connected, cx);
         });
@@ -246,7 +267,7 @@ impl Workspace {
         self.connection = connection;
         self.refresh_threads();
         self.new_chat(cx);
-        self.fetch_info(cx);
+        self.load_token(cx);
     }
 
     fn fetch_info(&mut self, cx: &mut Context<Self>) {
@@ -255,7 +276,7 @@ impl Workspace {
         if !matches!(connection.kind, crate::connections::ConnectionKind::Http { .. }) {
             return;
         }
-        let Some(rx) = self.client.info(&connection.endpoint()) else { return };
+        let Some(rx) = connection.endpoint().and_then(|endpoint| self.client.info(&endpoint)) else { return };
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let Ok(reply) = rx.recv().await else { return };
             let _ = this.update(cx, |ws, cx| {
@@ -392,6 +413,11 @@ impl Workspace {
         if self.active.is_some() {
             return self.notify_error("Wait for the current run to finish, or stop it.", cx);
         }
+        if let Some((_, message)) = &mut self.waiting_for_token {
+            *message = Some(text);
+            self.notice = Some(("Waiting for the system keychain to unlock the token…".into(), false));
+            return cx.notify();
+        }
         if !self.agent_info.contains_key(&connection.id) {
             self.fetch_info(cx); // the agent may have started since we last asked
         }
@@ -421,8 +447,8 @@ impl Workspace {
             return;
         }
         let Some(connection) = self.connection.clone() else { return };
-        if self.active.is_some() {
-            return;
+        if self.active.is_some() || self.waiting_for_token.is_some() {
+            return; // once the token is here, this runs again
         }
         let entries: Vec<ResumeEntry> = pending
             .iter()
@@ -443,7 +469,10 @@ impl Workspace {
     ) {
         self.notice = None;
         self.notice_is_reachability = false;
-        let handle = Rc::new(self.client.run(&connection.endpoint(), input));
+        let handle = Rc::new(match connection.endpoint() {
+            Some(endpoint) => self.client.run(&endpoint, input),
+            None => crate::demo::run(input, cx),
+        });
         let updates = handle.updates.clone();
         let run_id = handle.run_id.clone();
         let task_thread = thread_id.clone();
@@ -540,11 +569,13 @@ impl Workspace {
         let sub = cx.subscribe(&form, |this, _, event: &ConnectFormEvent, cx| match event {
             ConnectFormEvent::Save(connection) => {
                 let connection = connection.clone();
-                this.settings.connections.retain(|c| c.id != connection.id);
-                this.settings.connections.push(connection.clone());
-                this.save_settings();
+                this.replace_connection(connection.clone(), cx);
                 this.connect_form = None;
                 this.select_connection(Some(connection), cx);
+            }
+            ConnectFormEvent::Demo => {
+                this.connect_form = None;
+                this.add_connection(Connection::demo(), cx);
             }
             ConnectFormEvent::Cancel => {
                 this.connect_form = None;
@@ -580,6 +611,9 @@ impl Workspace {
     }
 
     fn remove_connection(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.settings.connection(id).is_some_and(Connection::in_keychain) {
+            self.forget_token(id, cx);
+        }
         self.settings.connections.retain(|c| c.id != id);
         if self.settings.last_connection.as_deref() == Some(id) {
             self.settings.last_connection = None;
@@ -665,6 +699,7 @@ impl Workspace {
                         let icon = match c.kind {
                             crate::connections::ConnectionKind::Http { .. } => IconName::Globe,
                             crate::connections::ConnectionKind::Launch { .. } => IconName::SquareTerminal,
+                            crate::connections::ConnectionKind::Demo => IconName::Play,
                         };
                         item(SharedString::from(format!("agent-{}", c.id)), is_selected)
                             .child(icon)
@@ -868,7 +903,7 @@ fn new_id(prefix: &str) -> String {
 
 /// `sewana open` options.
 #[derive(Debug, Default, Clone, clap::Args)]
-#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch"]))]
+#[command(group = clap::ArgGroup::new("agent").args(["connect", "launch", "demo"]))]
 pub struct OpenArgs {
     /// Connect to the agent at this URL (added to your agents if new).
     #[arg(long)]
@@ -877,6 +912,9 @@ pub struct OpenArgs {
     /// separate `sewana serve` is needed. It stops when the app quits.
     #[arg(long, value_name = "FILE.py:NAME|MODULE:NAME")]
     pub launch: Option<String>,
+    /// Open on the built-in demo agent: scripted, no server or API key needed.
+    #[arg(long)]
+    pub demo: bool,
     /// The agent's uv project (default: the nearest folder above the file with a pyproject.toml).
     #[arg(long, requires = "launch")]
     pub project: Option<std::path::PathBuf>,
@@ -925,6 +963,9 @@ pub fn run(args: OpenArgs) -> anyhow::Result<()> {
                 }
                 if let Some(connection) = &launch {
                     workspace.add_connection(connection.clone(), cx);
+                }
+                if args.demo {
+                    workspace.add_connection(Connection::demo(), cx);
                 }
                 if let Some(text) = &args.send {
                     workspace.send(text.clone(), cx);

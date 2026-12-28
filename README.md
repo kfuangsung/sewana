@@ -69,8 +69,12 @@ Or from a terminal: `sewana serve my_agent.py:graph`.
 
 ### No agent or API key yet?
 
-The [examples](examples) come with scripted models, so they are free to run. With
-[uv](https://docs.astral.sh/uv/) installed:
+From version 0.2, the app opens on a built-in **demo agent**: scripted answers that show plans,
+subagents, files and approvals, with no Python, server or API key. If you already have other
+agents set up, run `sewana open --demo`.
+
+To try a served agent, the [examples](examples) come with scripted models, so they are free to
+run. With [uv](https://docs.astral.sh/uv/) installed:
 
 ```sh
 git clone https://github.com/kfuangsung/sewana
@@ -112,8 +116,9 @@ Please read this before using Sewana with anything important.
   from there to any model provider or tool it uses, under their terms and at your cost. Some
   frameworks collect their own telemetry;
   [CrewAI does by default](docs/guide/frameworks/crewai.md).
-- **Stored unencrypted.** Chat history and saved bearer tokens are kept as plain, unencrypted
-  files on your computer.
+- **Stored unencrypted.** Chat history is kept in a plain, unencrypted file on your computer.
+  So are bearer tokens in version 0.1.0; later versions use the system keychain when there is
+  one.
 - **Going beyond your own machine.** `sewana serve` listens only on your computer by default.
   Before exposing it to a network, set a token (`--token` or `SEWANA_TOKEN`) and put HTTPS in
   front of it.
@@ -124,6 +129,8 @@ Please read this before using Sewana with anything important.
 ## More ways to use it
 
 - **Start the agent and the app together:** `sewana open --launch agent.py:graph`
+- **Run the agent on a server** and connect from your desktop: see the
+  [deployment guide](docs/guide/deploy.md) (needs version 0.2)
 - **Watch the raw event stream, no window needed:**
   `sewana tail http://127.0.0.1:8000/ -m "Hello"`
 - **Build the app from source:** `cargo install sewana-app` (Linux needs a few packages first,

@@ -3,7 +3,9 @@
 All notable changes are listed here. The Rust crates and the Python package share
 version numbers.
 
-## Unreleased
+## 0.2.0 (2026-12-28)
+
+Run agents in the cloud and use them from your desktop, plus a built-in demo.
 
 - `sewana serve` and `serve()` refuse a `--host` other machines can reach unless a token is
   set. Pass `--allow-unauthenticated` if something else controls access.
@@ -15,6 +17,15 @@ version numbers.
 - Runs survive a dropped connection: the app reconnects and carries on where it left off.
   The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
   for other AG-UI clients, hanging up still cancels the run.
+- Bearer tokens move from `settings.json` to the system keychain (Windows Credential
+  Manager, or Secret Service on Linux). Existing ones are moved at startup. Without
+  a keychain they stay in the file, which only your user can now read.
+- A deployment guide and example: a container for any host, Docker Compose with HTTPS, and
+  LangGraph memory in Postgres.
+- `sewana serve` stops within a few seconds when asked to, even with a run in progress, and
+  lets the agent clean up.
+- A built-in demo agent: try plans, subagents, files and approvals with no Python, server or
+  API key. New installs open on it; `sewana open --demo` and **Add an agent** also have it.
 
 ## 0.1.1 (2026-12-28)
 

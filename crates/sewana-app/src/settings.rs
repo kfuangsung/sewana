@@ -3,11 +3,11 @@
 //! `settings.json` lives in the platform config dir; threads live in `threads.sqlite3` in
 //! the data dir. `SEWANA_HOME` overrides both (tests, portable installs).
 
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::connections::Connection;
+use crate::connections::{Connection, ConnectionKind};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +20,9 @@ pub struct Settings {
     pub show_side_panels: bool,
     /// The window's size and state when the app last quit.
     pub window: Option<SavedWindow>,
+    /// Connections whose token is on its way to the keychain: not written to the file.
+    #[serde(skip)]
+    pub unsaved_tokens: HashSet<String>,
 }
 
 /// Restore size (logical pixels) and whether the window was maximized or fullscreen.
@@ -68,11 +71,13 @@ pub enum ThemeChoice {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            connections: vec![Connection::http("Local agent", "http://127.0.0.1:8000/")],
+            // A first start opens on the demo: nothing else is sure to answer.
+            connections: vec![Connection::demo(), Connection::http("Local agent", "http://127.0.0.1:8000/")],
             last_connection: None,
             theme: ThemeChoice::System,
             show_side_panels: true,
             window: None,
+            unsaved_tokens: HashSet::new(),
         }
     }
 }
@@ -120,13 +125,28 @@ impl Settings {
         }
     }
 
+    /// What goes into the file: tokens the keychain has (or is about to have) stay out.
+    fn for_disk(&self) -> Self {
+        let mut disk = self.clone();
+        for connection in &mut disk.connections {
+            let unsaved = self.unsaved_tokens.contains(&connection.id);
+            if let ConnectionKind::Http { token, keychain, .. } = &mut connection.kind
+                && (*keychain || unsaved)
+            {
+                *token = None;
+            }
+        }
+        disk
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).map_err(std::io::Error::other)?)?;
+        let text = serde_json::to_string_pretty(&self.for_disk()).map_err(std::io::Error::other)?;
+        write_private(&tmp, &text)?;
         std::fs::rename(tmp, path)
     }
 
@@ -135,9 +155,58 @@ impl Settings {
     }
 }
 
+/// Write a file only the user can read: without a keychain it holds tokens.
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    #[cfg(unix)] // an existing file keeps its old mode
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_tokens_without_a_keychain_reach_the_file() {
+        let agent = |id: &str, keychain| Connection {
+            kind: ConnectionKind::Http { url: id.into(), token: Some(format!("{id}-token")), keychain },
+            ..Connection::http(id, id)
+        };
+        let settings = Settings {
+            connections: vec![agent("stored", true), agent("moving", false), agent("plain", false)],
+            unsaved_tokens: HashSet::from(["moving".to_string()]),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings.for_disk()).expect("json");
+        assert!(!json.contains("stored-token") && !json.contains("moving-token"), "{json}");
+        let back: Settings = serde_json::from_str(&json).expect("back");
+        assert!(back.connections[0].in_keychain() && !back.connections[1].in_keychain());
+        assert_eq!(back.connections[2].token(), Some("plain-token"));
+        // Written by 0.1.0, which knew no keychain.
+        let old: Connection =
+            serde_json::from_str(r#"{"id":"u","name":"n","kind":"http","url":"u","token":"t"}"#)
+                .expect("old");
+        assert!(old.token() == Some("t") && !old.in_keychain());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = std::env::temp_dir().join(format!("sewana-private-{}", std::process::id()));
+        std::fs::write(&path, "readable by others").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        write_private(&path, "secret").expect("write private");
+        let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!((mode, std::fs::read_to_string(&path).expect("read").as_str()), (0o600, "secret"));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn saved_window_round_trips_and_stays_usable() {

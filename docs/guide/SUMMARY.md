@@ -10,6 +10,7 @@
   - [CrewAI](frameworks/crewai.md)
   - [LlamaIndex](frameworks/llamaindex.md)
 - [Using the app](app.md)
+- [Run your agent in the cloud](deploy.md)
 - [Examples](examples.md)
 - [Embedding the components](embedding.md)
 - [API reference](api.md)

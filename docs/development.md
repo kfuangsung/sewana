@@ -55,6 +55,9 @@ through the real workspace and fail if the 95th-percentile frame (layout + paint
 16.7 ms. They measure the UI thread, not presentation on a real display; see
 `docs/testing/manual-checklist.md` for the on-screen check.
 
+Bearer tokens go to the system keychain, which the normal tests replace with a fake.
+`scripts/test-linux-keychain.sh` tests the real thing against a throwaway GNOME keyring.
+
 The README's demo GIF is made the same way: `scripts/demo/make-gif.sh` records a run of
 `examples/deep_agent_research`, replays it through the workspace offscreen and encodes
 `docs/assets/demo.gif` with ffmpeg. Rerun it after visible UI changes.

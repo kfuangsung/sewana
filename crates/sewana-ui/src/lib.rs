@@ -13,7 +13,7 @@ pub mod model;
 pub mod panels;
 pub mod renderers;
 
-pub use chat_view::{ChatEvent, ChatView, approval_payload};
+pub use chat_view::{ChatEvent, ChatView, DEFAULT_WELCOME, approval_payload};
 pub use model::{Row, RowLayout, ThreadChanged, ThreadModel};
 pub use panels::{PanelTab, SidePanel};
 pub use renderers::{ToolRenderFn, ToolRenderers};

@@ -37,3 +37,6 @@ build/
 # Local data
 *.sqlite3
 .DS_Store
+
+# Secrets for examples/deploy
+.env

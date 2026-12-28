@@ -47,6 +47,9 @@ pub enum ChatEvent {
     },
 }
 
+/// Shown in an empty chat unless [`ChatView::set_welcome`] says otherwise.
+pub const DEFAULT_WELCOME: &str = "Ask the agent something to start.";
+
 pub struct ChatView {
     model: Entity<ThreadModel>,
     layout: RowLayout,
@@ -62,6 +65,8 @@ pub struct ChatView {
     title: SharedString,
     subtitle: SharedString,
     connected: bool,
+    welcome: SharedString,
+    suggestions: Vec<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -104,6 +109,8 @@ impl ChatView {
             title: "New chat".into(),
             subtitle: SharedString::default(),
             connected: true,
+            welcome: DEFAULT_WELCOME.into(),
+            suggestions: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -126,6 +133,18 @@ impl ChatView {
     /// Whether there is an agent to send to (the composer is disabled otherwise).
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         self.connected = connected;
+        cx.notify();
+    }
+
+    /// What an empty chat shows: a line of text, and messages to send with one click.
+    pub fn set_welcome<S: Into<SharedString>>(
+        &mut self,
+        text: impl Into<SharedString>,
+        suggestions: impl IntoIterator<Item = S>,
+        cx: &mut Context<Self>,
+    ) {
+        self.welcome = text.into();
+        self.suggestions = suggestions.into_iter().map(Into::into).collect();
         cx.notify();
     }
 
@@ -729,7 +748,19 @@ impl Render for ChatView {
                         .gap_2()
                         .text_color(theme.muted_foreground)
                         .child(div().text_2xl().child(IconName::Bot))
-                        .child(div().text_sm().child("Ask the agent something to start.")),
+                        .px_4()
+                        .child(div().text_sm().text_center().child(self.welcome.clone()))
+                        .children(self.suggestions.iter().enumerate().map(|(ix, text)| {
+                            let message = text.clone();
+                            Button::new(("suggestion", ix))
+                                .small()
+                                .outline()
+                                .label(text.clone())
+                                .disabled(!self.connected)
+                                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                    cx.emit(ChatEvent::Send(message.to_string()))
+                                }))
+                        })),
                 )
             }))
             .child(composer)

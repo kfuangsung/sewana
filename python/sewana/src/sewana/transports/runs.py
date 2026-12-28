@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+import weakref
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 
@@ -24,6 +25,8 @@ KEEP_ALIVE_SECONDS = 15.0
 RESUME_WINDOW_SECONDS = 120.0
 #: Events already sent are kept for resuming up to this size per run, oldest dropped first.
 MAX_REPLAY_BYTES = 16 * 1024 * 1024
+#: How long agents may take to clean up when the server shuts down.
+CLEANUP_SECONDS = 3.0
 
 
 class LiveRun:
@@ -66,6 +69,11 @@ class LiveRun:
         """Stop the agent. Does nothing once the run has ended."""
         self._task.cancel()
 
+    async def stop(self) -> None:
+        """Stop the agent and wait until it has cleaned up."""
+        self._task.cancel()
+        await asyncio.wait({self._task})
+
     def can_follow(self, after: int) -> bool:
         """Whether every event after number ``after`` is still here (or yet to come)."""
         return self._dropped <= after <= self._dropped + len(self._frames)
@@ -102,19 +110,23 @@ class LiveRun:
 
 
 class RunHub:
-    """The resumable runs of one server process.
+    """The runs of one server process.
 
-    A run is dropped, and stopped if it is still going, once nobody has followed it for
+    A resumable run is dropped, and stopped if it is still going, once nobody has followed it for
     :data:`RESUME_WINDOW_SECONDS`.
     """
 
     def __init__(self) -> None:
-        self._runs: dict[str, LiveRun] = {}
+        self._live: weakref.WeakSet[LiveRun] = weakref.WeakSet()
+        self._runs: dict[str, LiveRun] = {}  # the resumable ones
         self._followers: dict[str, int] = {}
         self._expiry: dict[str, asyncio.TimerHandle] = {}
 
-    def start(self, events: AsyncIterator[BaseEvent]) -> LiveRun:
-        run = LiveRun(events, replay_bytes=MAX_REPLAY_BYTES)
+    def start(self, events: AsyncIterator[BaseEvent], *, resumable: bool) -> LiveRun:
+        run = LiveRun(events, replay_bytes=MAX_REPLAY_BYTES if resumable else 0)
+        self._live.add(run)
+        if not resumable:
+            return run
         self._runs[run.id] = run
         self._followers[run.id] = 0
         return run
@@ -145,3 +157,10 @@ class RunHub:
         self._followers.pop(run_id, None)
         if run := self._runs.pop(run_id, None):
             run.cancel()
+
+    async def close(self) -> None:
+        """Stop every run, giving agents a moment to clean up. For server shutdown."""
+        for run_id in list(self._runs):
+            self.drop(run_id)
+        if stops := [asyncio.create_task(run.stop()) for run in self._live]:
+            await asyncio.wait(stops, timeout=CLEANUP_SECONDS)
