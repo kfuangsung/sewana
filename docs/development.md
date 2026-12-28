@@ -96,6 +96,23 @@ cargo install mdbook --locked
 mdbook serve docs          # http://localhost:3000, rebuilt on save
 ```
 
+## Benchmarks
+
+The README's numbers come from these two commands. Run them on an idle computer with a release
+build, or with the app from the Releases page:
+
+```sh
+cargo test --release -p sewana-app perf -- --ignored --nocapture   # frame times (headless)
+scripts/bench-app.py target/release/sewana                         # start and memory
+```
+
+`bench-app.py` needs Linux with Wayland. It opens the app about a dozen times with temporary
+profiles, so your own settings and chats are not touched. The first launch after a while is slower
+than the ones after it, because the graphics driver and the disk cache have to warm up.
+
+CI fails when the 95th-percentile frame takes longer than 16.7 ms. Start and memory are not checked
+automatically.
+
 ## Releasing
 
 1. Bump the version in `Cargo.toml` (workspace and the `sewana-*` dependency entries),
