@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use futures::StreamExt;
+use reqwest::Method;
 use sewana_core::{Event, RunAgentInput};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::{AgentInfo, RunUpdate, Sender, TransportError};
 
@@ -15,6 +17,8 @@ pub struct SseParser {
     buffer: String,
     pending: Vec<u8>,
     data: Option<String>,
+    id: Option<String>,
+    last_event_id: Option<String>,
     last_was_cr: bool,
 }
 
@@ -53,6 +57,11 @@ impl SseParser {
         out
     }
 
+    /// The `id` of the last complete event that had one.
+    pub fn last_event_id(&self) -> Option<&str> {
+        self.last_event_id.as_deref()
+    }
+
     /// End of stream: a final event without its blank line still counts.
     pub fn finish(&mut self) -> Option<String> {
         let line = std::mem::take(&mut self.buffer);
@@ -64,6 +73,9 @@ impl SseParser {
 
     fn line(&mut self, line: &str) -> Option<String> {
         if line.is_empty() {
+            if let Some(id) = self.id.take() {
+                self.last_event_id = Some(id);
+            }
             return self.data.take();
         }
         if line.starts_with(':') {
@@ -82,7 +94,10 @@ impl SseParser {
                 None => self.data = Some(value.to_string()),
             }
         }
-        // `event`, `id` and `retry` carry nothing AG-UI uses.
+        if field == "id" {
+            self.id = Some(value.to_string());
+        }
+        // `event` and `retry` carry nothing AG-UI uses.
         None
     }
 }
@@ -114,6 +129,9 @@ pub struct HttpOptions {
     /// Retries for failures before any response (connection refused, 502/503/504).
     pub retries: u32,
     pub retry_backoff: Duration,
+    /// How often in a row to try to pick up a dropped run, when the server can resume it.
+    /// The wait starts at `retry_backoff` and doubles, up to 15 seconds.
+    pub resume_attempts: u32,
 }
 
 impl Default for HttpOptions {
@@ -123,6 +141,7 @@ impl Default for HttpOptions {
             idle_timeout: Duration::from_secs(300),
             retries: 2,
             retry_backoff: Duration::from_millis(500),
+            resume_attempts: 8,
         }
     }
 }
@@ -139,9 +158,9 @@ fn request(
     client: &reqwest::Client,
     endpoint: &HttpEndpoint,
     url: &str,
-    get: bool,
+    method: reqwest::Method,
 ) -> reqwest::RequestBuilder {
-    let builder = if get { client.get(url) } else { client.post(url) };
+    let builder = client.request(method, url);
     match &endpoint.token {
         Some(token) => builder.bearer_auth(token),
         None => builder,
@@ -180,7 +199,7 @@ pub(crate) async fn fetch_info(
     client: &reqwest::Client,
     endpoint: &HttpEndpoint,
 ) -> Result<Option<AgentInfo>, TransportError> {
-    let response = request(client, endpoint, &endpoint.sibling("info"), true)
+    let response = request(client, endpoint, &endpoint.sibling("info"), Method::GET)
         .send()
         .await
         .map_err(|e| TransportError::Connect(describe(&e, &endpoint.url)))?;
@@ -191,7 +210,18 @@ pub(crate) async fn fetch_info(
     }
 }
 
-/// Run once over HTTP/SSE, forwarding every event to `tx`.
+/// Asks for a run that survives a dropped connection. Only `sewana serve` knows it; other
+/// servers ignore the header, and their runs end with the connection as usual.
+const RESUMABLE_HEADER: &str = "sewana-resumable";
+/// The server's answer: the run's name under `{url}/runs/`.
+const RUN_HEADER: &str = "sewana-run";
+const MAX_RESUME_WAIT: Duration = Duration::from_secs(15);
+/// Resumable runs send a keep-alive every 15 seconds: missing three means the connection is
+/// dead, even if nothing reported it (a laptop that slept, a switched network).
+const RESUMABLE_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Run once over HTTP/SSE, forwarding every event to `tx`. If the connection drops and the
+/// server can resume the run, reconnect and carry on after the last event received.
 pub(crate) async fn run_http(
     client: &reqwest::Client,
     endpoint: &HttpEndpoint,
@@ -199,13 +229,15 @@ pub(crate) async fn run_http(
     input: &RunAgentInput,
     tx: &Sender,
     cancel: &CancellationToken,
+    tasks: &TaskTracker,
 ) -> Result<(), TransportError> {
     let body = serde_json::to_vec(input).map_err(|e| TransportError::Protocol(e.to_string()))?;
     let mut attempt = 0;
     let response = loop {
-        let sent = request(client, endpoint, &endpoint.url, false)
+        let sent = request(client, endpoint, &endpoint.url, Method::POST)
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(RESUMABLE_HEADER, "1")
             .body(body.clone())
             .send();
         let result = tokio::select! {
@@ -232,6 +264,96 @@ pub(crate) async fn run_http(
         break result.map_err(|e| TransportError::Connect(describe(&e, &endpoint.url)))?;
     };
 
+    let response = check(response).await?;
+    // Only a plain name may become part of a URL.
+    let run_url = response
+        .headers()
+        .get(RUN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .map(|id| endpoint.sibling(&format!("runs/{id}")));
+    let Some(run_url) = run_url else {
+        return read_events(response, endpoint, options.idle_timeout, tx, cancel, &mut None).await;
+    };
+
+    let result = follow(client, endpoint, options, response, &run_url, tx, cancel).await;
+    if matches!(result, Err(TransportError::Cancelled | TransportError::Closed)) {
+        // Hanging up does not stop a resumable run, so say it.
+        let stop = request(client, endpoint, &run_url, Method::DELETE).timeout(Duration::from_secs(5));
+        tasks.spawn(async move {
+            if let Err(e) = stop.send().await {
+                tracing::warn!("could not tell the agent to stop: {e}");
+            }
+        });
+    }
+    result
+}
+
+/// Read a resumable run to its end, reconnecting whenever the connection drops.
+async fn follow(
+    client: &reqwest::Client,
+    endpoint: &HttpEndpoint,
+    options: &HttpOptions,
+    response: reqwest::Response,
+    run_url: &str,
+    tx: &Sender,
+    cancel: &CancellationToken,
+) -> Result<(), TransportError> {
+    let idle_timeout = options.idle_timeout.min(RESUMABLE_IDLE_TIMEOUT);
+    let mut last_id = Some("0".to_string());
+    let mut response = Some(response);
+    let mut attempt = 0;
+    let mut dropped = TransportError::IncompleteStream;
+    loop {
+        if let Some(response) = response.take() {
+            let before = last_id.clone();
+            match read_events(response, endpoint, idle_timeout, tx, cancel, &mut last_id).await {
+                Err(
+                    e @ (TransportError::Connect(_)
+                    | TransportError::Timeout(_)
+                    | TransportError::IncompleteStream),
+                ) => dropped = e,
+                ended => return ended,
+            }
+            if last_id != before {
+                attempt = 0;
+            }
+        }
+        if attempt == options.resume_attempts {
+            return Err(dropped);
+        }
+        let wait = options.retry_backoff.saturating_mul(1 << attempt.min(16)).min(MAX_RESUME_WAIT);
+        attempt += 1;
+        tracing::warn!(attempt, reason = %dropped, "the connection dropped mid-run, reconnecting");
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(TransportError::Cancelled),
+            _ = tokio::time::sleep(wait) => {}
+        }
+        let sent = request(client, endpoint, run_url, Method::GET)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .header("last-event-id", last_id.as_deref().unwrap_or("0"))
+            .send();
+        let result = tokio::select! {
+            _ = cancel.cancelled() => return Err(TransportError::Cancelled),
+            r = sent => r,
+        };
+        match result {
+            Err(e) => dropped = TransportError::Connect(describe(&e, &endpoint.url)),
+            Ok(r) if matches!(r.status().as_u16(), 404 | 410) => {
+                return Err(TransportError::Connect(
+                    "the connection dropped mid-run and the agent's server no longer has the run".into(),
+                ));
+            }
+            Ok(r) if r.status().as_u16() == 429 || r.status().is_server_error() => {
+                dropped = TransportError::Connect(format!("{}: HTTP {}", endpoint.url, r.status()));
+            }
+            Ok(r) => response = Some(check(r).await?),
+        }
+    }
+}
+
+/// Only a successful `text/event-stream` answer is a run.
+async fn check(response: reqwest::Response) -> Result<reqwest::Response, TransportError> {
     let status = response.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return Err(TransportError::Unauthorized);
@@ -250,17 +372,31 @@ pub(crate) async fn run_http(
             "expected text/event-stream, got {content_type:?}; is this an AG-UI endpoint?"
         )));
     }
+    Ok(response)
+}
 
+/// Forward one connection's events until the run or the connection ends. `last_id` keeps
+/// the id of the last event forwarded; it starts as `Some` for a resumable run.
+async fn read_events(
+    response: reqwest::Response,
+    endpoint: &HttpEndpoint,
+    idle_timeout: Duration,
+    tx: &Sender,
+    cancel: &CancellationToken,
+    last_id: &mut Option<String>,
+) -> Result<(), TransportError> {
     let mut stream = response.bytes_stream();
     let mut parser = SseParser::new();
     let mut terminal = false;
     loop {
         let next = tokio::select! {
             _ = cancel.cancelled() => return Err(TransportError::Cancelled),
-            n = tokio::time::timeout(options.idle_timeout, stream.next()) => n,
+            n = tokio::time::timeout(idle_timeout, stream.next()) => n,
         };
         let chunk = match next {
-            Err(_) => return Err(TransportError::Timeout(options.idle_timeout)),
+            // Everything arrived; how the connection then ends does not matter.
+            Err(_) | Ok(Some(Err(_))) if terminal => return Ok(()),
+            Err(_) => return Err(TransportError::Timeout(idle_timeout)),
             Ok(None) => break,
             Ok(Some(Err(e))) => {
                 let reason = describe(&e, &endpoint.url);
@@ -271,8 +407,14 @@ pub(crate) async fn run_http(
         for payload in parser.feed(&chunk) {
             terminal |= forward(&payload, tx).await?;
         }
+        if let Some(id) = parser.last_event_id() {
+            *last_id = Some(id.to_string());
+        }
     }
-    if let Some(payload) = parser.finish() {
+    // A numbered event that was cut short comes again when the run is resumed.
+    if last_id.is_none() // not resumable
+        && let Some(payload) = parser.finish()
+    {
         terminal |= forward(&payload, tx).await?;
     }
     if terminal { Ok(()) } else { Err(TransportError::IncompleteStream) }
@@ -315,6 +457,10 @@ mod tests {
         let mut p = SseParser::new();
         let out = p.feed(b": keep-alive\r\nevent: message\r\nid: 7\r\ndata: one\r\ndata:two\r\n\r\n");
         assert_eq!(out, vec!["one\ntwo".to_string()]);
+        assert_eq!(p.last_event_id(), Some("7"));
+        // An event counts once it is complete.
+        assert!(p.feed(b"id: 8\ndata: half").is_empty());
+        assert_eq!(p.last_event_id(), Some("7"));
     }
 
     #[test]

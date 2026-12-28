@@ -52,15 +52,22 @@ fn sse_body(jsonl: &str) -> String {
     jsonl.lines().filter(|l| !l.is_empty()).map(|l| format!("data: {l}\n\n")).collect()
 }
 
-/// Serve `reply` to every connection; returns the URL and a receiver of request bodies.
-async fn serve(reply: Reply) -> (String, tokio::sync::mpsc::UnboundedReceiver<(String, String)>) {
+type Requests = tokio::sync::mpsc::UnboundedReceiver<(String, String)>;
+
+/// Serve `reply` to every connection; returns the URL and a receiver of request heads and bodies.
+async fn serve(reply: Reply) -> (String, Requests) {
+    serve_in_turn(vec![reply]).await
+}
+
+/// Serve the first reply to the first connection and so on; the last one repeats.
+async fn serve_in_turn(replies: Vec<Reply>) -> (String, Requests) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let url = format!("http://{}/", listener.local_addr().expect("addr"));
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        loop {
+        for turn in 0.. {
             let Ok((mut sock, _)) = listener.accept().await else { return };
-            let reply = reply.clone();
+            let reply = replies[turn.min(replies.len() - 1)].clone();
             let tx = tx.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
@@ -260,6 +267,131 @@ fn http_idle_timeout() {
         let (_, _, failed) = collect(&transport.run(&AgentEndpoint::http(url), input())).await;
         assert!(matches!(failed, Some(TransportError::Timeout(_))), "{failed:?}");
         drop(transport_in_blocking(transport));
+    });
+}
+
+/// Numbered events, as a server that can resume the run sends them.
+fn numbered(jsonl: &str, range: std::ops::Range<usize>) -> Reply {
+    let events: String = jsonl
+        .lines()
+        .enumerate()
+        .skip(range.start)
+        .take(range.len())
+        .map(|(n, l)| format!("id: {}\ndata: {l}\n\n", n + 1))
+        .collect();
+    Reply { status: "200 OK\r\nsewana-run: abc123", ..Reply::sse(&events) }
+}
+
+fn failing(status: &'static str) -> Reply {
+    Reply { status, content_type: "text/plain", chunks: vec![], delay: Duration::ZERO }
+}
+
+fn quick_options() -> HttpOptions {
+    HttpOptions { retry_backoff: Duration::from_millis(5), resume_attempts: 3, ..Default::default() }
+}
+
+#[test]
+fn http_resumes_a_dropped_run_without_losing_or_repeating_events() {
+    with_server(|_| async {
+        let body = golden("langgraph/tool_call.jsonl");
+        let total = body.lines().count();
+        let mut cut = numbered(&body, 0..4);
+        cut.chunks.push("id: 5\ndata: {\"type\":\"TEXT_MES".into()); // cut mid-event
+        let (url, mut requests) = serve_in_turn(vec![
+            cut,
+            failing("503 Service Unavailable"),
+            numbered(&body, 4..9),
+            numbered(&body, 9..total),
+        ])
+        .await;
+        let transport = Transport::with_options(quick_options()).expect("transport");
+        let mut endpoint = HttpEndpoint::new(&url);
+        endpoint.token = Some("s3cret".into());
+        let (events, warnings, failed) =
+            collect(&transport.run(&AgentEndpoint::Http(endpoint), input())).await;
+        assert!(failed.is_none(), "{failed:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let expected: Vec<Event> = body.lines().map(|l| Event::from_json(l).expect("event")).collect();
+        assert_eq!(events, expected);
+
+        let mut heads = Vec::new();
+        for _ in 0..4 {
+            heads.push(requests.recv().await.expect("request").0.to_ascii_lowercase());
+        }
+        assert!(heads[0].starts_with("post / ") && heads[0].contains("sewana-resumable: 1"));
+        for (head, last) in heads[1..].iter().zip(["4", "4", "9"]) {
+            assert!(head.starts_with("get /runs/abc123 "), "{head}");
+            assert!(head.contains(&format!("last-event-id: {last}")), "{head}");
+            assert!(head.contains("authorization: bearer s3cret"), "{head}");
+        }
+        drop(transport_in_blocking(transport));
+    });
+}
+
+#[test]
+fn http_gives_up_resuming_in_the_end() {
+    with_server(|_| async {
+        let body = golden("langgraph/tool_call.jsonl");
+        let transport = Transport::with_options(quick_options()).expect("transport");
+
+        // The server restarted and forgot the run: no point in asking again.
+        let (url, mut requests) = serve_in_turn(vec![numbered(&body, 0..4), failing("404 Not Found")]).await;
+        let (events, _, failed) = collect(&transport.run(&AgentEndpoint::http(url), input())).await;
+        assert_eq!(events.len(), 4);
+        let Some(TransportError::Connect(message)) = failed else { panic!("{failed:?}") };
+        assert!(message.contains("no longer has the run"), "{message}");
+        assert!(requests.recv().await.is_some() && requests.recv().await.is_some());
+        assert!(requests.try_recv().is_err());
+
+        // The server stays down.
+        let (url, mut requests) =
+            serve_in_turn(vec![numbered(&body, 0..4), failing("502 Bad Gateway")]).await;
+        let (_, _, failed) = collect(&transport.run(&AgentEndpoint::http(url), input())).await;
+        assert!(matches!(&failed, Some(TransportError::Connect(m)) if m.contains("502")), "{failed:?}");
+        let mut count = 0;
+        while requests.try_recv().is_ok() {
+            count += 1;
+        }
+        assert_eq!(count, 1 + 3);
+        drop(transport_in_blocking(transport));
+    });
+}
+
+#[test]
+fn http_cancel_tells_a_resumable_run_to_stop() {
+    with_server(|_| async {
+        let mut slow = numbered(&golden("pydantic_ai/chat.jsonl"), 0..10);
+        slow.delay = Duration::from_millis(200);
+        let (url, mut requests) = serve_in_turn(vec![slow, failing("204 No Content")]).await;
+        let transport = Transport::new().expect("transport");
+        let run = transport.run(&AgentEndpoint::http(url), input());
+        let first =
+            tokio::time::timeout(Duration::from_secs(10), run.updates.recv()).await.expect("first update");
+        assert!(matches!(first, Ok(RunUpdate::Event(_))));
+        run.cancel();
+        let (_, _, failed) = collect(&run).await;
+        assert!(matches!(failed, Some(TransportError::Cancelled)), "{failed:?}");
+        let _post = requests.recv().await;
+        let stop = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await.expect("no hang");
+        assert!(stop.expect("request").0.starts_with("DELETE /runs/abc123 "));
+        drop(transport_in_blocking(transport));
+    });
+}
+
+#[test]
+fn quitting_tells_resumable_runs_to_stop() {
+    with_server(|_| async {
+        let mut slow = numbered(&golden("pydantic_ai/chat.jsonl"), 0..10);
+        slow.delay = Duration::from_millis(200);
+        let (url, mut requests) = serve_in_turn(vec![slow, failing("204 No Content")]).await;
+        let transport = Transport::new().expect("transport");
+        let run = transport.run(&AgentEndpoint::http(url), input());
+        assert!(matches!(run.updates.recv().await, Ok(RunUpdate::Event(_))));
+        transport_in_blocking(transport).join().expect("quits"); // while the run is going
+        let _post = requests.recv().await;
+        // Already sent: nothing runs after quitting.
+        assert!(requests.try_recv().expect("a second request").0.starts_with("DELETE /runs/abc123 "));
+        drop(run);
     });
 }
 

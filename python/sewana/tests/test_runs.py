@@ -89,3 +89,83 @@ async def test_hanging_up_cancels_a_quiet_run(quick_keep_alive):
         async with client.stream("POST", "/", json=run_input()) as r:
             await read_until(r.aiter_lines(), "RUN_STARTED")
         assert await asyncio.wait_for(agent.outcome, 5) == "CancelledError"
+
+
+RESUMABLE = {"Sewana-Resumable": "1"}
+
+
+def ids(lines: list[str]) -> list[int]:
+    return [int(line[4:]) for line in lines if line.startswith("id: ")]
+
+
+async def start_and_drop(client, agent) -> str:
+    """Start a resumable run, read its first event and lose the connection."""
+    async with client.stream("POST", "/", json=run_input(), headers=RESUMABLE) as r:
+        await read_until(r.aiter_lines(), "RUN_STARTED")
+        return r.headers["Sewana-Run"]
+
+
+async def test_dropped_run_resumes_where_it_left_off(quick_keep_alive):
+    agent = Paced(steps=3)
+    async with served(agent) as client:
+        run = await start_and_drop(client, agent)
+        for _ in range(3):
+            agent.gate.release()  # the agent keeps working while nobody is connected
+        assert await asyncio.wait_for(agent.outcome, 5) == "finished"
+        async with client.stream("GET", f"/runs/{run}", headers={"Last-Event-ID": "1"}) as r:
+            lines = [line async for line in r.aiter_lines()]
+        assert ids(lines) == [2, 3, 4, 5]
+        assert "step-0" in lines[1] and "RUN_FINISHED" in "".join(lines)
+        # The tail may be lost too: it can be fetched again.
+        tail = await client.get(f"/runs/{run}", headers={"Last-Event-ID": "4"})
+        assert ids(tail.text.splitlines()) == [5]
+
+
+async def test_delete_cancels_a_resumable_run(quick_keep_alive):
+    agent = Paced()
+    async with served(agent) as client:
+        run = await start_and_drop(client, agent)
+        assert not agent.outcome.done()
+        assert (await client.delete(f"/runs/{run}")).status_code == 204
+        assert await asyncio.wait_for(agent.outcome, 5) == "CancelledError"
+        assert (await client.get(f"/runs/{run}")).status_code == 404
+        assert (await client.delete(f"/runs/{run}")).status_code == 204  # again: still fine
+
+
+async def test_abandoned_run_is_stopped(quick_keep_alive, monkeypatch):
+    monkeypatch.setattr(runs, "RESUME_WINDOW_SECONDS", 0.3)
+    agent = Paced()
+    async with served(agent) as client:
+        run = await start_and_drop(client, agent)
+        # Coming back in time keeps it going past the first deadline.
+        async with client.stream("GET", f"/runs/{run}", headers={"Last-Event-ID": "1"}) as r:
+            await asyncio.sleep(0.6)
+            assert not agent.outcome.done()
+            agent.gate.release()
+            await read_until(r.aiter_lines(), "step-0")
+        assert await asyncio.wait_for(agent.outcome, 5) == "CancelledError"
+        assert (await client.get(f"/runs/{run}")).status_code == 404
+
+
+async def test_resume_rejects_what_it_cannot_replay(quick_keep_alive, monkeypatch):
+    monkeypatch.setattr(runs, "MAX_REPLAY_BYTES", 100)
+    agent = Paced(steps=5)
+    async with served(agent, token="s3cret") as client:
+        assert (await client.get("/runs/x")).status_code == 401
+        assert (await client.delete("/runs/x")).status_code == 401
+        client.headers["Authorization"] = "Bearer s3cret"
+        for _ in range(5):
+            agent.gate.release()
+        r = await client.post("/", json=run_input(), headers=RESUMABLE)
+        run = r.headers["Sewana-Run"]
+        assert ids(r.text.splitlines()) == [1, 2, 3, 4, 5, 6, 7]
+        for last, status in (("0", 410), ("99", 410), ("nope", 400), ("7", 200)):
+            got = await client.get(f"/runs/{run}", headers={"Last-Event-ID": last})
+            assert got.status_code == status, last
+
+
+async def test_plain_clients_see_plain_sse():
+    agent = Paced(steps=0)
+    async with served(agent) as client:
+        r = await client.post("/", json=run_input())
+        assert "Sewana-Run" not in r.headers and "id:" not in r.text

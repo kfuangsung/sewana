@@ -14,6 +14,9 @@ version numbers.
 - The port defaults to the `PORT` environment variable when it is set, else 8000.
 - Quiet runs stay connected: the server sends a keep-alive every 15 seconds, so proxies and
   the app's own 5-minute limit no longer cut off an agent that is thinking.
+- Runs survive a dropped connection: the app reconnects and carries on where it left off.
+  The agent waits up to 2 minutes for it to come back. **Stop** still cancels at once, and
+  for other AG-UI clients, hanging up still cancels the run.
 
 ## 0.1.0 (2026-12-09)
 

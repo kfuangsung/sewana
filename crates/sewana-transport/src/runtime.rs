@@ -10,6 +10,7 @@ use std::time::Duration;
 use sewana_core::RunAgentInput;
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::sse::{HttpEndpoint, HttpOptions, client, fetch_info, run_http};
 use crate::stdio::{StdioCommand, StdioProcess};
@@ -71,7 +72,14 @@ pub struct Transport {
     options: HttpOptions,
     ready_timeout: Duration,
     stdio: std::sync::Mutex<HashMap<StdioCommand, StdioSlot>>,
+    /// Parent of every run's cancel token.
+    closing: CancellationToken,
+    /// HTTP runs, and the requests that tell a server to stop one.
+    http_tasks: TaskTracker,
 }
+
+/// How long quitting may wait for remote agents to hear that their runs are cancelled.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Transport {
     pub fn new() -> Result<Self, TransportError> {
@@ -95,6 +103,8 @@ impl Transport {
             options,
             ready_timeout: Duration::from_secs(60),
             stdio: std::sync::Mutex::new(HashMap::new()),
+            closing: CancellationToken::new(),
+            http_tasks: TaskTracker::new(),
         })
     }
 
@@ -111,17 +121,19 @@ impl Transport {
     /// Start a run. Updates arrive on the handle's channel, ending with [`RunUpdate::Done`].
     pub fn run(&self, endpoint: &AgentEndpoint, input: RunAgentInput) -> RunHandle {
         let (tx, rx) = async_channel::bounded(1024);
-        let cancel = CancellationToken::new();
+        let cancel = self.closing.child_token();
         let token = cancel.clone();
         let run_id = input.run_id.clone();
         match endpoint.clone() {
             AgentEndpoint::Http(endpoint) => {
                 let http = self.http.clone();
                 let options = self.options.clone();
-                self.runtime.spawn(async move {
-                    let result = run_http(&http, &endpoint, &options, &input, &tx, &token).await;
+                let tasks = self.http_tasks.clone();
+                let run = async move {
+                    let result = run_http(&http, &endpoint, &options, &input, &tx, &token, &tasks).await;
                     finish(&tx, result).await;
-                });
+                };
+                self.http_tasks.spawn_on(run, self.runtime.handle());
             }
             AgentEndpoint::Stdio(command) => {
                 let slot = self.stdio_slot(&command);
@@ -202,9 +214,17 @@ impl Transport {
 }
 
 impl Transport {
-    /// Stop every agent this transport launched, waiting (up to a few seconds each) for
-    /// them to exit. Call it before the process exits; dropping the transport does too.
+    /// Cancel every run and stop every agent this transport launched, waiting (up to a few
+    /// seconds each) for them to exit. Call it before the process exits; dropping the
+    /// transport does too. Runs started afterwards are cancelled at once.
     pub fn shutdown_agents(&self) {
+        self.closing.cancel();
+        self.http_tasks.close();
+        if !self.http_tasks.is_empty() {
+            self.runtime.block_on(async {
+                let _ = tokio::time::timeout(STOP_TIMEOUT, self.http_tasks.wait()).await;
+            });
+        }
         let slots: Vec<StdioSlot> = match self.stdio.lock() {
             Ok(mut map) => map.drain().map(|(_, s)| s).collect(),
             Err(_) => Vec::new(),
