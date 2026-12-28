@@ -1,11 +1,16 @@
-"""One agent run, decoupled from the connection that watches it."""
+"""Agent runs, decoupled from the connections that watch them.
+
+A client that asks for a resumable run may lose its connection and pick the run up where it
+left off (see :class:`RunHub`). For any other client, hanging up cancels the run.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from ag_ui.core import BaseEvent
 
@@ -15,18 +20,29 @@ log = logging.getLogger("sewana")
 
 #: Seconds of silence before a keep-alive. Proxies commonly cut idle streams after 60.
 KEEP_ALIVE_SECONDS = 15.0
+#: How long a resumable run waits for its client to come back before it is dropped.
+RESUME_WINDOW_SECONDS = 120.0
+#: Events already sent are kept for resuming up to this size per run, oldest dropped first.
+MAX_REPLAY_BYTES = 16 * 1024 * 1024
 
 
 class LiveRun:
-    """Drives ``events`` in one task and buffers them until a follower has read them.
+    """Drives ``events`` in one task and buffers them for whoever follows the run.
 
     The agent stays in a single task throughout: adapters may hold cancel scopes open
     across events, and those must be left by the task that entered them.
+
+    Events are numbered from 1. Up to ``replay_bytes`` of events that were already sent stay
+    available to a later :meth:`follow`.
     """
 
-    def __init__(self, events: AsyncIterator[BaseEvent]) -> None:
+    def __init__(self, events: AsyncIterator[BaseEvent], *, replay_bytes: int = 0) -> None:
+        self.id = uuid.uuid4().hex
         self._frames: deque[str] = deque()
-        self._first = 0  # how many frames have been dropped from the front
+        self._dropped = 0  # events no longer in _frames
+        self._sent = 0  # the highest event number a follower has taken
+        self._sent_bytes = 0  # size of the sent events still in _frames
+        self._replay_bytes = replay_bytes
         self._done = False
         self._changed = asyncio.Event()
         self._task = asyncio.create_task(self._drive(events))
@@ -50,22 +66,82 @@ class LiveRun:
         """Stop the agent. Does nothing once the run has ended."""
         self._task.cancel()
 
-    async def follow(self, keep_alive: float | None = None) -> AsyncIterator[str | None]:
-        """Each event as JSON, in order; ``None`` whenever ``keep_alive`` seconds pass quietly."""
-        keep_alive = KEEP_ALIVE_SECONDS if keep_alive is None else keep_alive
-        position = self._first
+    def can_follow(self, after: int) -> bool:
+        """Whether every event after number ``after`` is still here (or yet to come)."""
+        return self._dropped <= after <= self._dropped + len(self._frames)
+
+    async def follow(self, after: int = 0) -> AsyncIterator[tuple[int, str] | None]:
+        """``(number, event JSON)`` for each event after ``after``, in order, until the run ends.
+
+        Yields ``None`` whenever :data:`KEEP_ALIVE_SECONDS` pass quietly.
+        """
         while True:
             changed = self._changed  # taken before reading, so no event can slip between
-            while position < self._first + len(self._frames):
-                frame = self._frames[position - self._first]
-                position += 1
-                yield frame
-                while self._first < position:
-                    self._frames.popleft()
-                    self._first += 1
+            while after < self._dropped + len(self._frames):
+                if after < self._dropped:
+                    return  # another follower read ahead and the events are gone
+                frame = self._frames[after - self._dropped]
+                after += 1
+                yield after, frame
+                self._mark_sent(after)
             if self._done:
                 return
             try:
-                await asyncio.wait_for(changed.wait(), keep_alive)
+                await asyncio.wait_for(changed.wait(), KEEP_ALIVE_SECONDS)
             except TimeoutError:
                 yield None
+
+    def _mark_sent(self, number: int) -> None:
+        if number <= self._sent:
+            return
+        self._sent_bytes += len(self._frames[number - 1 - self._dropped])
+        self._sent = number
+        while self._sent_bytes > self._replay_bytes:
+            self._sent_bytes -= len(self._frames.popleft())
+            self._dropped += 1
+
+
+class RunHub:
+    """The resumable runs of one server process.
+
+    A run is dropped, and stopped if it is still going, once nobody has followed it for
+    :data:`RESUME_WINDOW_SECONDS`.
+    """
+
+    def __init__(self) -> None:
+        self._runs: dict[str, LiveRun] = {}
+        self._followers: dict[str, int] = {}
+        self._expiry: dict[str, asyncio.TimerHandle] = {}
+
+    def start(self, events: AsyncIterator[BaseEvent]) -> LiveRun:
+        run = LiveRun(events, replay_bytes=MAX_REPLAY_BYTES)
+        self._runs[run.id] = run
+        self._followers[run.id] = 0
+        return run
+
+    def get(self, run_id: str) -> LiveRun | None:
+        return self._runs.get(run_id)
+
+    def attach(self, run: LiveRun) -> Callable[[], None]:
+        """Count a follower in; call the result when it leaves."""
+        self._followers[run.id] += 1
+        if timer := self._expiry.pop(run.id, None):
+            timer.cancel()
+
+        def leave() -> None:
+            if run.id not in self._runs:
+                return
+            self._followers[run.id] -= 1
+            if self._followers[run.id] == 0:
+                loop = asyncio.get_running_loop()
+                self._expiry[run.id] = loop.call_later(RESUME_WINDOW_SECONDS, self.drop, run.id)
+
+        return leave
+
+    def drop(self, run_id: str) -> None:
+        """Forget a run, stopping it if it is still going."""
+        if timer := self._expiry.pop(run_id, None):
+            timer.cancel()
+        self._followers.pop(run_id, None)
+        if run := self._runs.pop(run_id, None):
+            run.cancel()

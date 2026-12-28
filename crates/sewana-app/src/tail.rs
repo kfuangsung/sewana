@@ -101,7 +101,18 @@ fn run_once(
     eprintln!("→ {} (thread {}, run {})", endpoint.describe(), input.thread_id, input.run_id);
     let run = transport.run(endpoint, input);
     let stdout = std::io::stdout();
-    while let Ok(update) = run.updates.recv_blocking() {
+    loop {
+        let update = transport.block_on(async {
+            tokio::select! {
+                update = run.updates.recv() => Some(update),
+                _ = tokio::signal::ctrl_c() => None,
+            }
+        });
+        let Some(update) = update else {
+            // Dropping the run and the transport tells the agent to stop.
+            bail!("interrupted");
+        };
+        let Ok(update) = update else { break };
         match update {
             RunUpdate::Event(event) => {
                 let mut out = stdout.lock();

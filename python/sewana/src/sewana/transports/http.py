@@ -6,6 +6,13 @@ Routes (``path`` defaults to ``/``):
 * ``GET  {path}``        what this endpoint is (HTML for browsers, JSON otherwise)
 * ``GET  {path}/health`` liveness probe; never needs the token
 * ``GET  {path}/info``   agent name, framework and protocol version
+
+Resumable runs are a Sewana extension that plain AG-UI clients never see. A ``POST`` with
+``Sewana-Resumable: 1`` gets numbered events (``id:``) and a ``Sewana-Run`` response header.
+Losing the connection then does not cancel the run:
+
+* ``GET    {path}/runs/{run}`` carries on after the event numbered ``Last-Event-ID``
+* ``DELETE {path}/runs/{run}`` cancels it
 """
 
 from __future__ import annotations
@@ -22,7 +29,10 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from sewana.adapters import AgentAdapter
 from sewana.transports import agent_info, guarded_run
-from sewana.transports.runs import LiveRun
+from sewana.transports.runs import LiveRun, RunHub
+
+#: Response header naming a resumable run.
+RUN_HEADER = "Sewana-Run"
 
 
 class _EventStream(StreamingResponse):
@@ -61,16 +71,53 @@ def create_router(adapter: AgentAdapter, *, path: str = "/", token: str | None =
     router = APIRouter()
     auth = [Depends(_auth_dependency(token))]
 
-    @router.post(base or "/", dependencies=auth)
-    async def run(run_input: RunAgentInput) -> StreamingResponse:
-        live = LiveRun(guarded_run(adapter, run_input))
+    hub = RunHub()
 
+    def stream(
+        live: LiveRun, on_close: Callable[[], None], *, after: int = 0, resumable: bool = False
+    ) -> StreamingResponse:
         async def frames():
-            async for event in live.follow():
-                yield ": keep-alive\n\n" if event is None else f"data: {event}\n\n"
+            async for event in live.follow(after):
+                if event is None:
+                    yield ": keep-alive\n\n"
+                elif resumable:
+                    yield f"id: {event[0]}\ndata: {event[1]}\n\n"
+                else:
+                    yield f"data: {event[1]}\n\n"
 
-        # Hanging up is how a client cancels.
-        return _EventStream(frames(), on_close=live.cancel)
+        response = _EventStream(frames(), on_close=on_close)
+        if resumable:
+            response.headers[RUN_HEADER] = live.id
+        return response
+
+    @router.post(base or "/", dependencies=auth)
+    async def run(
+        run_input: RunAgentInput, sewana_resumable: str | None = Header(default=None)
+    ) -> StreamingResponse:
+        events = guarded_run(adapter, run_input)
+        if sewana_resumable != "1":
+            # Hanging up is how a plain AG-UI client cancels.
+            live = LiveRun(events)
+            return stream(live, live.cancel)
+        live = hub.start(events)
+        return stream(live, hub.attach(live), resumable=True)
+
+    @router.get(f"{base}/runs/{{run_id}}", dependencies=auth)
+    async def resume(run_id: str, last_event_id: str = Header(default="0")) -> StreamingResponse:
+        if not (last_event_id.isascii() and last_event_id.isdigit()):
+            raise HTTPException(status_code=400, detail="Last-Event-ID must be a number")
+        live, after = hub.get(run_id), int(last_event_id)
+        if live is None:
+            raise HTTPException(status_code=404, detail="no such run, or it is no longer kept")
+        if not live.can_follow(after):
+            raise HTTPException(status_code=410, detail="those events are no longer kept")
+        return stream(live, hub.attach(live), after=after, resumable=True)
+
+    @router.delete(
+        f"{base}/runs/{{run_id}}", dependencies=auth, status_code=204, response_model=None
+    )
+    async def cancel(run_id: str) -> None:
+        hub.drop(run_id)
 
     @router.get(base or "/", response_model=None, dependencies=auth)
     async def about(request: Request) -> dict[str, Any] | HTMLResponse:
